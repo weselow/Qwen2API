@@ -54,6 +54,14 @@ const passOverRefusedSessions = options => {
     return refused.length ? { excludeEmails: [...refused] } : {}
 }
 
+// Since Qwen2API-q9r (2026-12-01): the account a resend of a handler's own is bound to. A request whose pictures were
+// uploaded from an account's page is served by that account and no other (Qwen2API-fjk): the request's own send names it
+// (currentAccount, handleChatCompletion's send), and the resend names it too — left unnamed, the rotator takes another,
+// which is not told to look in the first one's store, and the answer is made without the pictures, nothing saying so.
+// For the empty-output compensation, with a stream and without. Nothing for any other request: the options travel as they did.
+const boundToTheUploadAccount = options =>
+    (options.accountPinned === true && options.currentAccount ? { currentAccount: options.currentAccount } : {})
+
 const writeOpenAIStreamError = (res, message, code = 'upstream_incomplete', type = 'upstream_stream_error', retryAfterSeconds = null) => {
     const error = { message, type, code }
     // Gemelo de anthropic.js#writeAnthropicError: con las cabeceras ya enviadas no hay
@@ -169,6 +177,9 @@ const appendRetryHintToRequestBody = (requestBody, hint) => {
  * @param {object} [options] - 扩展选项
  * @param {boolean} [options.has_tools] - 是否走 Agent 工具处理器（是则不进入本函数）
  * @param {string|Object} [options.tool_choice] - OpenAI tool_choice 控制项
+ * @param {boolean} [options.accountPinned] - Since Qwen2API-q9r (2026-12-01): the request is bound to the account of its
+ *   upload (Qwen2API-fjk) — the resends a handler makes on its own name that account (options.currentAccount), and the
+ *   agent runtime's failover is not made for it
  */
 /**
  * 安全累计 stats——任何异常都吞掉，不影响响应给客户端
@@ -927,6 +938,7 @@ const handleStreamResponse = async (res, response, enable_thinking, enable_web_s
                 // compactar ni reutilizar el prefijo de historial y quema un parse mas.
                 const retryResp = await requestSender(retryBody, {
                     ...options.upstreamOptions,
+                    ...boundToTheUploadAccount(options),
                     ...passOverRefusedSessions(options)
                 })
                 if (retryResp.status && retryResp.response) {
@@ -1051,6 +1063,9 @@ const handleStreamResponse = async (res, response, enable_thinking, enable_web_s
  * @param {object} requestBody - 原始请求体，用于提取prompt信息
  * @param {object} [options] - 扩展选项
  * @param {boolean} [options.has_tools] - 是否走 Agent 工具处理器（是则不进入本函数）
+ * @param {boolean} [options.accountPinned] - Since Qwen2API-q9r (2026-12-01): the request is bound to the account of its
+ *   upload (Qwen2API-fjk) — the resends a handler makes on its own name that account (options.currentAccount), and the
+ *   agent runtime's failover is not made for it
  */
 const handleNonStreamResponse = async (res, response, enable_thinking, enable_web_search, model, requestBody = null, options = {}) => {
     if (options.has_tools) {
@@ -1222,6 +1237,7 @@ const handleNonStreamResponse = async (res, response, enable_thinking, enable_we
             try {
                 const retryResp = await requestSender(retryBody, {
                     ...options.upstreamOptions,
+                    ...boundToTheUploadAccount(options),
                     ...passOverRefusedSessions(options)
                 })
                 if (retryResp.status && retryResp.response) {
@@ -1378,6 +1394,10 @@ const handleChatCompletion = async (req, res) => {
         // sin ella cada turno largo sube y parsea el historial entero. Las MISMAS opciones
         // viajan en los reenvios de correccion (upstreamOptions).
         const requestMessages = Array.isArray(req.body.messages) ? req.body.messages : []
+        // Since Qwen2API-q9r (2026-12-01): whether the request is bound to the account of its upload — its pictures went up
+        // from that account's page (Qwen2API-fjk), and no other account can serve it. The handlers' own resends and the agent
+        // runtime's failover are told, as the Anthropic stream's switches are by ctx.accountPinned (Qwen2API-m2o).
+        const accountPinned = Boolean(req.upload_account)
         const upstreamOptions = {
             allowContextCompaction: req.has_tools !== true,
             // `client`: a client that goes away ends the chat's creation and the attachment of a
@@ -1446,6 +1466,7 @@ const handleChatCompletion = async (req, res) => {
                 // Semilla del ledger de deduplicacion (chat-middleware.js). Informa, no suprime.
                 tool_history_calls: req.tool_history_calls,
                 currentAccount: response_data.currentAccount,
+                accountPinned,
                 upstreamOptions,
                 client,
                 upstream_request_body: response_data.requestBody,
@@ -1483,6 +1504,7 @@ const handleChatCompletion = async (req, res) => {
                 // Semilla del ledger de deduplicacion (chat-middleware.js). Informa, no suprime.
                 tool_history_calls: req.tool_history_calls,
                 currentAccount: response_data.currentAccount,
+                accountPinned,
                 upstreamOptions,
                 client,
                 upstream_request_body: response_data.requestBody,
