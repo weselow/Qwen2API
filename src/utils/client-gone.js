@@ -260,13 +260,15 @@ const sleepWhileClientStays = (ms, client) => new Promise((resolve, reject) => {
  * `consumeWhileClientStays`'s; until it began nothing ended a call.
  *
  * What the signal does is the road's: axios and the impersonating transport
- * cancel their request on it; the egress ends its wait at once, and hangs up on
- * the worker's relay as soon as there is one to hang up on — which, for a
- * completions call, is when qwen.ai has answered its head, the moment the worker
- * answers the app at all: until then the page waits as it did. What the send
- * reads of the signal is one thing — a call that ended with it aborted is over
- * whatever ended it, and goes out as ClientGoneError: the client is gone,
- * nothing failed, as the end of a read is.
+ * cancel their request on it; the egress ends its wait at once and — since
+ * Qwen2API-3bo — the worker client closes its connection to the worker as the
+ * signal aborts, while the relay is still waited for: the worker, seeing the
+ * connection go, cuts the request inside the page, and no page is kept waiting
+ * for qwen.ai's head on an answer nobody would read. (Until 3bo the connection
+ * went with the hand-off, at that head.) What the send reads of the signal is
+ * one thing — a call that ended with it aborted is over whatever ended it, and
+ * goes out as ClientGoneError: the client is gone, nothing failed, as the end
+ * of a read is.
  *
  * The signal lives as long as the send. From the answer's head on the answer is
  * the reader's, and `release` parts the signal from the client: what the reader

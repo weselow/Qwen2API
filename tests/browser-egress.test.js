@@ -1250,16 +1250,23 @@ function relay() {
         if (response) response.end()
         else finishing = true
     }
+    // The worker's watch for its app going, from the moment it takes the call and before it has anything to answer
+    // (Qwen2API-3bo): the connection going is its one word for the app giving the call up, qwen.ai's head there or not
+    // (signin-worker/server.js#relayEgress). The socket, not the response only: a server-side response does not emit
+    // 'close' under Bun, its socket does.
+    const watch = (res, req) => {
+        const gone = () => hangUp(res.writableEnded)
+        res.on('close', gone)
+        req?.socket?.on('close', gone)
+    }
     return {
-        // What the worker does with /egress {stream: true}: it owns the answer.
+        // The call taken, qwen.ai's head not answered yet: watched for the app going, answered nothing.
+        watch,
+        // What the worker does with /egress {stream: true} once qwen.ai answered its head: it owns the answer.
         open: (res, req) => {
             response = res
             res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-            // The connection going is what the worker watches too: a
-            // server-side response does not emit 'close' under Bun, its socket does.
-            const gone = () => hangUp(res.writableEnded)
-            res.on('close', gone)
-            req?.socket?.on('close', gone)
+            watch(res, req)
             for (const event of waiting.splice(0)) res.write(`${JSON.stringify(event)}\n`)
             if (finishing) res.end()
         },
@@ -1783,10 +1790,12 @@ test('the consumer letting go of the answer ends the relay: the app hangs up on 
 // Since Qwen2API-056 (the observation of 29.11): until the answer was the reader's nobody ended the call — a page
 // went on waiting for qwen.ai's head for 120–170 s after its client was gone, busy all the while, on an answer
 // nobody would read. The send's signal (request.js#postChatRequest, utils/client-gone.js#signalForTheSend) ends
-// it: the app's wait ends at once in ClientGoneError, and the relay is hung up on — while it opens, as soon as
-// the worker hands it over —, which is what tells the worker to cut the fetch inside the page. The worker's
-// whole-answer call of chats/new cannot be cancelled from the app: only the wait for it ends. A client as
-// watchClient(req) makes one (tests/client-gone.test.js), gone when the test says.
+// it: the app's wait ends at once in ClientGoneError, and the connection to the worker is closed — which is what
+// tells the worker to cut the fetch inside the page. Since Qwen2API-3bo it is closed as soon as the client is gone,
+// while the worker is still waiting for qwen.ai's head (it answers nothing sooner); until 3bo it closed when the
+// worker handed the relay over, at that head, and the page was busy to it. The worker's whole-answer call of
+// chats/new cannot be cancelled from the app: only the wait for it ends. A client as watchClient(req) makes one
+// (tests/client-gone.test.js), gone when the test says.
 const leavingRequest = () => {
     let address = { address: '127.0.0.1', family: 'IPv4', port: 42424 }
     const socket = Object.assign(new (require('node:events').EventEmitter)(), { destroyed: false, address: () => address })
@@ -1797,13 +1806,15 @@ const leavingRequest = () => {
 const ASKING = { pollMs: 5 }
 const gone = error => isClientGone(error)
 
-test('the client going away while the worker has not yet taken the completions call: the send ends at once, and the relay is hung up on the moment the worker hands it over', { timeout: 10000 }, async () => {
+test('the client going away while the worker has answered nothing of the completions call yet — qwen.ai’s head still waited for: the send ends at once, and the app hangs up at once, the worker’s word to cut the fetch inside the page', { timeout: 10000 }, async () => {
     config.completionsTransport = 'browser'
     const account = givenAccount()
-    // The worker takes its time about the call: nothing is answered until the test says so.
+    // The worker took the call and waits for qwen.ai's head: it answers the app nothing until the test says so.
     const stream = relay()
     let taking = null
-    worker.script.egress = body => (body.stream !== true ? egress(chat('chat-1')) : (res, req) => { taking = { res, req } })
+    worker.script.egress = body => (body.stream !== true
+        ? egress(chat('chat-1'))
+        : (res, req) => { taking = { res, req }; stream.watch(res, req) })
     const req = leavingRequest()
     const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
     await until(() => taking !== null, 'the call reached the worker')
@@ -1812,13 +1823,12 @@ test('the client going away while the worker has not yet taken the completions c
 
     const error = await sending
     assert.ok(gone(error), `ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+    // Since Qwen2API-3bo (2026-12-01): hung up on before the worker answered a word — the page's fetch is cut for it,
+    // not left to wait qwen.ai's head out (the 120–170 s of 29.11). Until 3bo the connection went with the hand-off, at
+    // that head.
+    assert.equal(await stream.hungUp, false)
     assert.deepEqual(worker.routes(), ['/egress', '/egress'], 'chats/new, and the completions call — nothing more')
     assert.deepEqual(logs, [], 'nothing failed: no line of an error or a warning')
-    // The worker takes the call after all, and qwen.ai answers its head: hung up on before the app reads a word of it.
-    stream.open(taking.res, taking.req)
-    stream.head()
-    assert.equal(await stream.hungUp, false)
-    assert.deepEqual(logs, [])
 })
 
 test('the client going away while qwen.ai’s head is waited for: the relay is hung up on at once, and nothing failed', { timeout: 10000 }, async () => {

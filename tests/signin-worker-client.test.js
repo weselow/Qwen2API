@@ -398,6 +398,34 @@ test('signin worker client carries a streaming egress call, and its failures (Qw
     await assert.rejects(client.egressStream(email, null, request, { budgetMs: 150 }),
       { code: 'signin_transport_error', status: 502, message: 'Signin worker did not answer in time.' })
 
+    // Since Qwen2API-3bo (2026-12-01): the app's own signal ends the call the same way — while the worker has answered
+    // nothing yet (its answer is qwen.ai's head) the connection goes, and the worker, seeing it go, cuts the request inside
+    // the page. Not reported as unreachable: the app ended the call itself.
+    behavior = 'mute'
+    const taken = requests.length
+    const leaving = closed()
+    const caller = new AbortController()
+    const left = client.egressStream(email, null, request, { signal: caller.signal })
+    await new Promise(resolve => {
+      const poll = setInterval(() => { if (requests.length > taken) { clearInterval(poll); resolve() } }, 5)
+    })
+    caller.abort()
+    await assert.rejects(left, { code: 'signin_transport_error', status: 502, message: 'Signin worker call cancelled.', cancelled: true })
+    assert.equal(await leaving, false)
+    // A signal that ended before the call: the worker is not asked at all.
+    const before = requests.length
+    await assert.rejects(client.egressStream(email, null, request, { signal: AbortSignal.abort() }),
+      { code: 'signin_transport_error', status: 502, message: 'Signin worker call cancelled.', cancelled: true })
+    assert.equal(requests.length, before)
+    // Once the relay is handed over the signal is not listened to any more: the relay is the caller's to read, or to close.
+    behavior = 'hold'
+    const late = new AbortController()
+    const kept = await client.egressStream(email, null, request, { signal: late.signal })
+    late.abort()
+    const first = await kept.frames[Symbol.asyncIterator]().next()
+    assert.equal(first.value.type, 'head')
+    kept.close()
+
     // The app cancelling is it closing the connection: a relay it is done
     // reading ends on the worker's side, answer or no answer.
     behavior = 'hold'

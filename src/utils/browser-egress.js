@@ -326,17 +326,18 @@ async function openCompletions(context) {
     // (request.js#postChatRequest). Until the answer is the reader's nobody else would end the call, and on prod a page went on
     // waiting for qwen.ai's head for 120–170 s after its client was gone, busy all the while. What ends at once is the app's
     // wait, in ClientGoneError: the caller lets it out as it lets out a read the client ended. The worker's call itself
-    // is not the app's to cancel while it is out — the worker answers the app with qwen.ai's head (signin-worker/
-    // server.js#relayEgress writes its own head on the page's), and takes no other word than its relay going: the relay
-    // is hung up on the moment the worker hands it over, and the worker, seeing it go, aborts the fetch inside the page.
-    // Until that moment the page waits for qwen.ai as it did.
+    // ends by the worker's one word for it, its connection going — and it goes at once: since Qwen2API-3bo (2026-12-01)
+    // the signal is the worker client's too for as long as the relay is waited for (egressStream), and the connection
+    // closes while it is waited for, qwen.ai's head there or not; the worker, seeing it go, aborts the fetch inside the
+    // page (signin-worker/server.js#relayEgress). A relay handed over all the same is hung up on at once. Until 3bo the
+    // connection closed with the hand-off, at qwen.ai's head, and the page waited for that head as it did before 056.
     const signal = context.signal || null
     let relay
     try {
         relay = await awaitWhileClientStays(() => signinWorker.egressStream(context.email, context.account, {
             // The page's own completions call says `accept: application/json`, where its other XHRs carry axios's default.
             url: context.url, headers: egressHeaders('application/json'), body: context.body, timeoutMs: context.timeoutMs
-        }), signal, late => late.close())
+        }, { signal }), signal, late => late.close())
     } catch (error) {
         if (isClientGone(error)) throw error
         // The account was removed from the app while this request was out on it
