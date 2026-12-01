@@ -835,9 +835,14 @@ const runOpenAIAgentTurn = async (initialResponse, options = {}) => {
       const replayBody = (quotaFailure || challengeFailure) && !deliveredOutput
         ? createAccountReplayBody(options.requestBody)
         : null
+      // Since Qwen2API-q9r (2026-12-01): nor for a request bound to the account of its upload (options.accountPinned, the
+      // controller's): its pictures went up from that account's page, and no other account can serve it (Qwen2API-fjk). The
+      // failure goes out as it is, as the switches of the Anthropic stream's do for such a request (Qwen2API-m2o). Said
+      // before any switch is taken: refused here, none is spent. Such a request's turn is refused by createAccountReplayBody
+      // anyway, for its attachments (utils/agent-account-failover.js); this says it of the request itself, whatever its body.
       if (!replayBody || !currentAccount?.email || !(error.accountFailureRecorded || challengeFailure) ||
           (!notice && attemptNumber >= maxAttempts) || typeof requestSender !== 'function' ||
-          clientDisconnected() || (challengeFailure && challengeFailovers >= 1)) {
+          clientDisconnected() || (challengeFailure && challengeFailovers >= 1) || options.accountPinned === true) {
         throw error
       }
       // Since Qwen2API-0mj (2026-11-30): the notice gets the turn a switch to another account. Since Qwen2API-jy9:

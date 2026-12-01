@@ -13,7 +13,7 @@ const accountManager = require('../src/utils/account')
 const AccountRotator = require('../src/utils/account-rotator')
 const { runOpenAIAgentTurn } = require('../src/utils/openai-agent-runtime')
 const { createAccountReplayBody } = require('../src/utils/agent-account-failover')
-const { setWholeAnswerRetryForTests } = require('../src/utils/whole-answer-retry')
+const { setWholeAnswerRetryForTests, createWholeAnswerRetry } = require('../src/utils/whole-answer-retry')
 const { assertNoUpstreamFailure, isRateLimitError, isWafChallengeError, resetChatChallengeBreaker, describeUpstreamFailure } = require('../src/utils/upstream-error')
 const { handleStreamResponse, handleNonStreamResponse } = require('../src/controllers/chat')
 
@@ -111,6 +111,38 @@ test('user media prevents unsafe cross-account replay', async () => {
   await assert.rejects(runOpenAIAgentTurn(Readable.from([failureFrame()]), options({
     requestBody: mediaBody, sendChatRequest: async () => assert.fail('must not replay uploaded media')
   })), isRateLimitError)
+})
+
+// Since Qwen2API-q9r (2026-12-01): a request bound to the account of its upload is not failed over, whatever its body looks
+// like: the controller says so with accountPinned, as it tells the Anthropic stream's switches with ctx.accountPinned
+// (Qwen2API-m2o). A body with attachments is refused by createAccountReplayBody on its own (the test above); this says it of
+// the request itself. Refused before any switch is taken: the request's retry keeps its switches for the notice.
+test('a request bound to the account of its upload is not failed over, whatever its body — and no switch of the retry’s is spent', async () => {
+  // One switch is all the request has for the notice: one spent is seen by the ask after it.
+  setWholeAnswerRetryForTests({ switchesMax: 1 })
+  try {
+    for (const [what, first, isMine] of [
+      ['a quota frame', Readable.from([failureFrame()]), isRateLimitError],
+      ['a chat challenge', Readable.from([failureFrame('upstream_waf_challenge')]), isWafChallengeError],
+      ['the daily-limit notice', noticeStream(), error => error.dailyLimitNotice === true]
+    ]) {
+      accountManager.accountRotator.reset()
+      resetChatChallengeBreaker()
+      const retry = createWholeAnswerRetry({ pinned: () => true })
+      const asked = []
+      await assert.rejects(runOpenAIAgentTurn(first, options({
+        accountPinned: true, wholeAnswerRetry: retry,
+        sendChatRequest: async (body, requestOptions) => {
+          asked.push(requestOptions.currentAccount.email)
+          return { status: true, response: finishedStream(), currentAccount: requestOptions.currentAccount }
+        }
+      })), isMine, what)
+      assert.deepEqual(asked, [], `${what}: not sent again`)
+      assert.equal(retry.takeNoticeSwitch(), true, `${what}: no switch of the retry's was spent`)
+    }
+  } finally {
+    setWholeAnswerRetryForTests()
+  }
 })
 
 test('no account rotation after client-visible final text or reasoning', async () => {

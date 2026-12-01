@@ -40,6 +40,7 @@ const uploadModule = require('../src/utils/upload.js')
 const requestModule = require('../src/utils/request.js')
 const browserEgress = require('../src/utils/browser-egress.js')
 const config = require('../src/config')
+const { resetChatChallengeBreaker } = require('../src/utils/upstream-error')
 
 // The controllers capture these when they are first required: the stubs go in before,
 // stay for the whole file, and each test reads what they were asked.
@@ -179,6 +180,8 @@ test.beforeEach(() => {
   // Through the page, as on prod: the generation is the page's own fetch.
   config.chatCreationTransport = 'browser'
   config.completionsTransport = 'browser'
+  // WAF frames feed the process-wide chat-challenge breaker (tests/agent-account-failover.test.js): every test starts closed.
+  resetChatChallengeBreaker()
 })
 
 describe('why: an account asked for twice is two accounts', () => {
@@ -470,6 +473,178 @@ describe('/v1/messages: a picture, and the stream’s failover before any block 
       assert.equal('currentAccount' in sent[1].options, false, 'the resend lets the rotator take the account')
       assert.match(res.output, /pong/)
       assert.doesNotMatch(res.output, /event: error/)
+    })
+  }
+})
+
+// Since Qwen2API-q9r (2026-12-01): the same road’s own, on /v1/chat/completions. The empty-output compensation — a first
+// answer with nothing but reasoning is made once more — named no account: the rotator took another. For a request whose
+// pictures were uploaded from an account's page no other account can serve it (Qwen2API-fjk): the model would have
+// answered without seeing them, and nothing would have said so. The compensating send names the account of the upload now,
+// as the request's own send does. A request that uploaded nothing is sent as before — the control of each case.
+describe('/v1/chat/completions: a picture, and the empty-output compensation', () => {
+  const frame = payload => `data: ${JSON.stringify(payload)}\n\n`
+  const answerFrame = content => frame({ choices: [{ delta: { phase: 'answer', content, status: null }, finish_reason: null }] })
+  const stopFrame = () => frame({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+  const answer = content => [answerFrame(content), stopFrame(), 'data: [DONE]\n\n']
+  // An answer that is reasoning alone, ended with `stop`: nothing to show for it.
+  const reasoning = () => [
+    frame({ choices: [{ delta: { phase: 'think', content: 'Let me look at it.', status: null }, finish_reason: null }] }),
+    stopFrame(), 'data: [DONE]\n\n'
+  ]
+  const streamOf = chunks => {
+    async function* gen() { for (const chunk of chunks) yield Buffer.from(chunk) }
+    const stream = gen()
+    stream.on = () => stream
+    return stream
+  }
+  const withPicture = () => ({ model: MODEL, messages: [{ role: 'user', content: [
+    { type: 'text', text: 'What is on it?' },
+    { type: 'image_url', image_url: { url: picture() } }
+  ] }] })
+  const textOnly = () => ({ model: MODEL, messages: [{ role: 'user', content: 'Say pong.' }] })
+  /** The first answer is reasoning alone, from the first account; the second is the account that is asked's `pong`. */
+  const reasoningFirst = () => {
+    responder = async () => (sent.length === 1
+      ? { status: true, currentAccount: FIRST, response: streamOf(reasoning()) }
+      : { status: true, currentAccount: SECOND, response: streamOf(answer('pong')) })
+  }
+  for (const [what, stream] of [['with a stream', true], ['without a stream', false]]) {
+    it(`${what}: sent again on the account of the upload — the one account whose answer can see the pictures`, async () => {
+      reasoningFirst()
+      const { req, res } = await throughMiddleware({ ...withPicture(), stream })
+
+      await handleChatCompletion(req, res)
+
+      assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
+      assert.equal(sent.length, 2, 'the compensation was made')
+      assert.equal(sent[0].options.currentAccount, FIRST)
+      assert.equal(sent[1].options.currentAccount, FIRST, 'the compensating send names the account of the upload')
+      assert.match(res.output, /pong/)
+    })
+
+    it(`${what}, on a request that uploaded nothing: sent again on another account, as before`, async () => {
+      reasoningFirst()
+      const { req, res } = await throughMiddleware({ ...textOnly(), stream })
+
+      await handleChatCompletion(req, res)
+
+      assert.deepEqual(uploads, [])
+      assert.equal(sent.length, 2, 'the compensation was made')
+      assert.equal('currentAccount' in sent[0].options, false)
+      assert.equal('currentAccount' in sent[1].options, false, 'the resend lets the rotator take the account')
+      assert.match(res.output, /pong/)
+    })
+  }
+})
+
+// Since Qwen2API-q9r (2026-12-01): the agent's failover of a turn with tools — a quota frame, the daily-limit notice, a chat
+// challenge — makes the turn again on another account, and the runtime never asks whether the request is bound to the
+// account of its upload. It does not need to: the turn it would make again is built by createAccountReplayBody
+// (utils/agent-account-failover.js), which refuses a request with attachments of any kind — the pictures of this request
+// among them — since user media cannot be made again on another account's page (tests/agent-account-failover.test.js, "user
+// media prevents unsafe cross-account replay"). Held here as the request's whole road sees it: one send, the failure the
+// client's. A request that uploaded nothing is failed over as before — the control.
+describe('/v1/chat/completions: a picture, and the agent’s failover in a turn with tools', () => {
+  const frame = payload => `data: ${JSON.stringify(payload)}\n\n`
+  const answerFrame = content => frame({ choices: [{ delta: { phase: 'answer', content, status: null }, finish_reason: null }] })
+  const stopFrame = () => frame({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+  // A turn the gate accepts: its answer in the wrapper, ended, and the stream's last word.
+  const turn = [answerFrame('<agent_final>pong</agent_final>'), stopFrame(), 'data: [DONE]\n\n']
+  // The quota packet as Qwen sends it in a frame of the answer (tests/upstream-quota-429.test.js).
+  const QUOTA = frame({ success: false, data: { code: 'RateLimited', details: "You've reached the upper limit for today's usage." } })
+  // The challenge as the frame says it (tests/agent-account-failover.test.js).
+  const CHALLENGE = frame({ success: false, data: { code: 'upstream_waf_challenge' } })
+  // qwen's daily-limit notice, as a normal 200 answer says it (utils/upstream-error.js#DAILY_LIMIT_NOTICE).
+  const NOTICE = answerFrame("You've reached today's Qwen3.8-Max limit. Upgrade your membership or switch to another model above to continue.")
+  const streamOf = chunks => {
+    async function* gen() { for (const chunk of chunks) yield Buffer.from(chunk) }
+    const stream = gen()
+    stream.on = () => stream
+    return stream
+  }
+  const withPicture = () => ({ model: MODEL, messages: [{ role: 'user', content: [
+    { type: 'text', text: 'What is on it?' },
+    { type: 'image_url', image_url: { url: picture() } }
+  ] }] })
+  const textOnly = () => ({ model: MODEL, messages: [{ role: 'user', content: 'Say pong.' }] })
+  const tools = [{ type: 'function', function: { name: 'get_time', description: 'What time is it?', parameters: { type: 'object', properties: {} } } }]
+  /** The first answer is `first`, from the first account; the second, if any, is the second account's turn. */
+  const answering = first => {
+    responder = async () => (sent.length === 1
+      ? { status: true, currentAccount: FIRST, response: streamOf([first]) }
+      : { status: true, currentAccount: SECOND, response: streamOf(turn) })
+  }
+  for (const [what, first, answered] of [
+    ['a quota frame', QUOTA, 429],
+    // The notice's first frame commits the stream: the status is gone with it, and the quota goes out as the stream's error.
+    ['the daily-limit notice', NOTICE, null],
+    ['a chat challenge', CHALLENGE, 503]
+  ]) {
+    it(`${what}: not sent again — the request stays on the account of its upload, and the failure is the way out`, async () => {
+      answering(first)
+      const { req, res } = await throughMiddleware({ ...withPicture(), stream: true, tools })
+      assert.equal(req.has_tools, true, 'the turn with tools is the agent’s')
+
+      await handleChatCompletion(req, res)
+
+      assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
+      assert.equal(sent.length, 1, 'no other account can serve a request with pictures')
+      assert.equal(sent[0].options.currentAccount, FIRST)
+      assert.doesNotMatch(res.output, /pong/)
+      if (answered) {
+        // The response was still free — nothing was committed —, and the client gets the failure's own status.
+        assert.equal(res.statusCode, answered, res.output)
+      } else {
+        assert.equal(res.statusCode, 200, res.output)
+        assert.match(res.output, /"code":"insufficient_quota"/)
+      }
+    })
+  }
+
+  it('a quota frame, without a stream: the same — one send, and the quota’s status', async () => {
+    answering(QUOTA)
+    const { req, res } = await throughMiddleware({ ...withPicture(), stream: false, tools })
+
+    await handleChatCompletion(req, res)
+
+    assert.equal(sent.length, 1, 'no other account can serve a request with pictures')
+    assert.doesNotMatch(res.output, /pong/)
+    assert.equal(res.statusCode, 429, res.output)
+  })
+
+  for (const stream of [true, false]) {
+    it(`a quota frame, on a request that uploaded nothing${stream ? '' : ', without a stream,'}: sent again on another account, as before`, async () => {
+      answering(QUOTA)
+      const { req, res } = await throughMiddleware({ ...textOnly(), stream, tools })
+
+      await handleChatCompletion(req, res)
+
+      assert.deepEqual(uploads, [])
+      assert.equal(sent.length, 2, 'the failover was made')
+      assert.equal(sent[1].options.currentAccount, SECOND, 'the failover took the other account itself')
+      assert.match(res.output, /pong/)
+    })
+  }
+
+  // The controller passes the pin on to the runtime. The middleware makes no bound request without attachments — a bound
+  // one carries the pictures that bound it —; the handler is asked as it would then be, with the upload's flag set by hand.
+  for (const stream of [true, false]) {
+    it(`a bound request without attachments in its body${stream ? '' : ', without a stream,'}: not failed over — the controller tells the runtime`, async () => {
+      answering(QUOTA)
+      const res = bunResponse()
+      const req = liveRequest({
+        body: { ...textOnly(), stream, tools }, upload_account: FIRST,
+        has_tools: true, allowed_tool_names: ['get_time'], tool_choice: 'auto',
+        tool_schemas: { get_time: { type: 'object', properties: {} } }, tool_history_calls: []
+      })
+
+      await handleChatCompletion(req, res)
+
+      assert.equal(sent.length, 1, 'not sent again')
+      assert.equal(sent[0].options.currentAccount, FIRST)
+      assert.doesNotMatch(res.output, /pong/)
+      assert.equal(res.statusCode, 429, res.output)
     })
   }
 })
