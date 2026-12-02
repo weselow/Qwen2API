@@ -79,6 +79,8 @@
         "reasonFailures": "отказы",
         "reasonQuota": "дневной лимит",
         "reasonSessionRefused": "отказ сессии",
+        "quotaAllModels": "все модели",
+        "quotaMark": "{model}: дневной лимит, осталось {until}",
         "tokenExpiring": "Токен скоро истекает",
         "cliUnsupported": "CLI-вызовы не поддерживаются",
         "cliDisabled": "CLI отключён на сервере (ENABLE_CLI=false)",

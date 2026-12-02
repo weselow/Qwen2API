@@ -79,6 +79,8 @@
         "reasonFailures": "连续失败",
         "reasonQuota": "日额度",
         "reasonSessionRefused": "会话被拒",
+        "quotaAllModels": "全部模型",
+        "quotaMark": "{model}：日额度，剩余 {until}",
         "tokenExpiring": "Token 即将过期",
         "cliUnsupported": "不支持 CLI 调用",
         "cliDisabled": "服务端已关闭 CLI（ENABLE_CLI=false）",

@@ -152,8 +152,7 @@
                :key="token.email"
                class="token-card group relative overflow-hidden rounded-2xl transition-all duration-300 hover:shadow-2xl pt-4"
                :class="[
-                 { 'ring-2 ring-indigo-500 ring-opacity-75': isSelected(token.email) },
-                 { 'opacity-60 grayscale': isOnCooldown(token.email) }
+                 { 'ring-2 ring-indigo-500 ring-opacity-75': isSelected(token.email) }
                ]">
             <div class="absolute top-3 left-3 z-10">
               <label class="custom-checkbox cursor-pointer">
@@ -185,6 +184,14 @@
                     <span class="font-medium whitespace-nowrap text-left">{{ token.email }}</span>
                   </div>
                   <button @click="copyToClipboard(token.email)" class="absolute right-2 opacity-0 hover:opacity-100 transition-opacity bg-blue-200 hover:bg-blue-300 rounded px-2 py-1 text-base">📋</button>
+                </div>
+                <!-- Qwen2API-b0d: the quota marks in force, the model of each in a red tag; z-10 keeps the row above the dimming -->
+                <div v-if="getQuotaMarks(token.email).length"
+                     class="relative z-10 flex flex-wrap gap-1">
+                  <span v-for="mark in getQuotaMarks(token.email)"
+                        :key="mark.model"
+                        class="inline-flex items-center rounded-md bg-red-500 px-1.5 py-0.5 text-xs font-mono font-medium text-white"
+                        :title="getQuotaMarkTooltip(mark)">{{ getQuotaMarkLabel(mark) }}</span>
                 </div>
                 <div class="relative flex items-center bg-blue-50/80 rounded-lg px-2 py-1">
                   <div class="overflow-x-auto scrollbar-hide flex-1 flex items-center space-x-2">
@@ -311,6 +318,10 @@
                 </div>
               </div>
             </div>
+            <!-- Qwen2API-b0d: the dimming of a cooldown card was on the root and greyed the status corner with
+                 it; it is a layer over the background and the body now, and what must stay in colour sits above (z-10) -->
+            <div v-if="isOnCooldown(token.email)"
+                 class="pointer-events-none absolute inset-0 bg-white/40 backdrop-grayscale"></div>
           </div>
         </div>
       </div>
@@ -739,6 +750,23 @@ const getCooldownReasonText = (email) => {
   const key = COOLDOWN_REASONS[reason]
   return key ? t(key) : reason
 }
+
+// Since Qwen2API-b0d (2026-12-02): the quota marks of an account in force — status.quotaCooldowns, which
+// /api/accountStats has carried since Qwen2API-0mj: [{ model, cooldownEndsAt }], '*' the whole account —
+// are named in red tags under the email. A mark whose time is up has ended, as the server reads it
+// (account-rotator.js#quotaCooldownsOf): its tag goes with the tick, not with the next poll.
+const QUOTA_ALL_MODELS = '*'
+const getQuotaMarks = (email) => {
+  const marks = accountStats.value[email]?.status?.quotaCooldowns
+  if (!Array.isArray(marks)) return []
+  return marks.filter(mark => typeof mark?.model === 'string' && mark.model !== '' &&
+    typeof mark.cooldownEndsAt === 'number' && mark.cooldownEndsAt > nowTick.value)
+}
+const getQuotaMarkLabel = (mark) => (mark.model === QUOTA_ALL_MODELS ? t('dash.acct.status.quotaAllModels') : mark.model)
+const getQuotaMarkTooltip = (mark) => t('dash.acct.status.quotaMark', {
+  model: getQuotaMarkLabel(mark),
+  until: formatCountdown(mark.cooldownEndsAt - nowTick.value)
+})
 
 // CLI row hint — independent of the health badge above.
 const getCliTooltip = (email) => {
