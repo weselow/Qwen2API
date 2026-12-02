@@ -418,7 +418,7 @@ Qwen2API/
 └── public/                          # Директория фронтенд-проекта
     ├── dist/                        # Скомпилированные фронтенд-файлы
     │   ├── assets/                  # Статические ресурсы
-    │   ├── favicon.png
+    │   ├── favicon.svg
     │   └── index.html
     ├── src/                         # Исходный код фронтенда
     │   ├── App.vue                  # Главный компонент приложения
@@ -426,8 +426,20 @@ Qwen2API/
     │   ├── style.css                # Глобальные стили
     │   ├── assets/                  # Статические ресурсы
     │   │   └── background.mp4
+    │   ├── components/              # Директория компонентов
+    │   │   ├── LangSwitcher.vue     # Переключатель языка
+    │   │   ├── StatsAccountCard.vue # Карточка аккаунта страницы статистики
+    │   │   ├── StatsBarChart.vue    # Столбчатая диаграмма страницы статистики
+    │   │   ├── StatsTotals.vue      # Итоги страницы статистики
+    │   │   └── SvgSparkline.vue     # Мини-график SVG (спарклайн)
+    │   ├── locales/                 # Файлы языков интерфейса
+    │   │   ├── en.json              # Английский
+    │   │   ├── ru.json              # Русский
+    │   │   └── zh.json              # Китайский
     │   ├── routes/                  # Конфигурация маршрутизации
     │   │   └── index.js
+    │   ├── utils/                   # Директория утилит
+    │   │   └── format.js            # Компактное форматирование чисел (415575 → 415k)
     │   └── views/                   # Компоненты страниц
     │       ├── auth.vue             # Страница авторизации
     │       ├── dashboard.vue        # Панель управления
@@ -436,13 +448,13 @@ Qwen2API/
     │       ├── clients.vue          # Клиенты по ключам (адреса клиентов каждого ключа API)
     │       └── chat.vue             # Проверка ChatCompletion API
     ├── package.json                 # Конфигурация фронтенд-зависимостей
-    ├── package-lock.json
+    ├── bun.lock                     # Фиксация зависимостей Bun
     ├── index.html                   # Входной HTML фронтенда
     ├── postcss.config.js            # Конфигурация PostCSS
     ├── tailwind.config.js           # Конфигурация TailwindCSS
     ├── vite.config.js               # Конфигурация сборки Vite
     └── public/                      # Публичные статические ресурсы
-        └── favicon.png
+        └── favicon.svg
 ```
 
 ## 📖 API-документация

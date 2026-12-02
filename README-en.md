@@ -406,7 +406,7 @@ Qwen2API/
 └── public/                          # Frontend project directory
     ├── dist/                        # Compiled frontend files
     │   ├── assets/                  # Static resources
-    │   ├── favicon.png
+    │   ├── favicon.svg
     │   └── index.html
     ├── src/                         # Frontend source code
     │   ├── App.vue                  # Main application component
@@ -414,8 +414,20 @@ Qwen2API/
     │   ├── style.css                # Global styles
     │   ├── assets/                  # Static resources
     │   │   └── background.mp4
+    │   ├── components/              # Components directory
+    │   │   ├── LangSwitcher.vue     # Language switcher
+    │   │   ├── StatsAccountCard.vue # Statistics page: account card
+    │   │   ├── StatsBarChart.vue    # Statistics page: bar chart
+    │   │   ├── StatsTotals.vue      # Statistics page: totals panel
+    │   │   └── SvgSparkline.vue     # SVG sparkline
+    │   ├── locales/                 # Interface languages
+    │   │   ├── en.json              # English
+    │   │   ├── ru.json              # Russian
+    │   │   └── zh.json              # Chinese
     │   ├── routes/                  # Route configuration
     │   │   └── index.js
+    │   ├── utils/                   # Utility functions directory
+    │   │   └── format.js            # Compact number formatting (415575 → 415k)
     │   └── views/                   # Page components
     │       ├── auth.vue             # Authentication page
     │       ├── dashboard.vue        # Dashboard page
@@ -424,13 +436,13 @@ Qwen2API/
     │       ├── clients.vue          # Clients by API key (the client addresses of every API key)
     │       └── chat.vue             # ChatCompletion API test page
     ├── package.json                 # Frontend dependency configuration
-    ├── package-lock.json
+    ├── bun.lock                     # Bun dependency lockfile
     ├── index.html                   # Frontend entry HTML
     ├── postcss.config.js            # PostCSS configuration
     ├── tailwind.config.js           # TailwindCSS configuration
     ├── vite.config.js               # Vite build configuration
     └── public/                      # Public static resources
-        └── favicon.png
+        └── favicon.svg
 ```
 
 ## 📖 API Documentation
