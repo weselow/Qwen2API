@@ -5099,6 +5099,50 @@ test('Qwen2API-jk9: on a direct transport too — an answer whose connection wen
     assert.equal(direct.length, 2)
 })
 
+test('Qwen2API-6qx: /v1/messages, with a stream, on a direct transport: a break before the first block is the handler\'s own failover — one round — and the whole retry is not one more', { timeout: 15000 }, async () => {
+    // Through the egress a relay that dies before its first frame never reaches the handler: the request module asks
+    // the call again itself, and the first frame of an answer begins the message. On a direct transport the
+    // connection can go before any frame, and the handler mends it with a failover of its own — one round, another
+    // send (anthropic.js#handleAnthropicStream). That round is the request's second send, and no third follows:
+    // however it ends, the failure is let out with the stream begun, and the whole retry takes only a stream that
+    // said nothing to its client — it is neither begun nor spoken of.
+    // Plain axios for completions, answered by the test; chats/new still through the page. Each answer a factory
+    // giving an axios-shaped response: a stream is made once.
+    const goes = () => ({
+        status: 200, headers: {},
+        // The connection goes before any frame: the stream fails on its first read.
+        data: new Readable({ read() { this.destroy(Object.assign(new Error('other side closed'), { code: 'ECONNRESET' })) } })
+    })
+    const wholeAgain = () => ({ status: 200, headers: {}, data: Readable.from([said('pong'), CLOSED, DONE]) })
+    // How the failover's round ends: its answer dies the same way; its head is refused. A whole answer stands behind
+    // each, for the third request the whole retry would make if the handler's round were multiplied by it.
+    const endings = [
+        ['its answer dies the same way', goes],
+        ['its head is refused', () => ({ status: 502, headers: {}, data: 'scripted 502' })]
+    ]
+    for (const [ending, answer] of endings) {
+        const account = afresh({ pause: async () => {} })
+        config.completionsTransport = 'axios'
+        // The direct calls are counted from here: the file's before-hook clears them per test, not per ending.
+        const directBefore = direct.length
+        const answers = [goes, answer, wholeAgain]
+        const creations = [ACCEPTED(), ACCEPTED(), ACCEPTED()]
+        directReply = async () => answers.shift()()
+        worker.script.egress = () => creations.shift()
+
+        const res = response()
+        const lines = await withAccount(account, () => withRetryLines(() => within(SURFACES[1].ask(account, true, res), DEADLINE, 'the request ending')))
+
+        assert.deepEqual(lines, [], `${ending}: nothing is said of the whole retry; ${seen()}`)
+        assert.equal(chatsNew().length, 2, `${ending}: the request's chats/new and the failover's — no third request; ${seen()}`)
+        assert.equal(direct.length - directBefore, 2, `${ending}: two completions calls, the second the failover's; ${seen()}`)
+        assert.equal(times(res.output, 'event: message_start'), 1, `${ending}: one message begun; ${seen()}`)
+        assert.equal(times(res.output, 'event: error'), 1, `${ending}: the failure ends the stream as its error event; ${seen()}`)
+        assert.equal(times(res.output, 'pong'), 0, `${ending}: no answer of a third request; ${seen()}`)
+        assert.equal(res.writableEnded, true, `${ending}: the stream was ended`)
+    }
+})
+
 test('Qwen2API-jk9: an answer that ended early without an error is not asked again — it is the answer it always was', { timeout: 15000 }, async () => {
     for (const surface of SURFACES) {
         const account = afresh()
