@@ -715,6 +715,10 @@ describe('/v1/chat/completions: what the client gets when the switch is not the 
     assert.deepEqual(modelsMarked(FIRST.email), [MODEL])
     assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: no_account)').length === 1, lines().join('\n'))
     assert.equal(named(lines, BEGUN).length, 0, 'no re-ask began: nothing was uploaded')
+    // The 429 of the unswitched notice is the controller's on this road — said with the road's word
+    // (Qwen2API-v0t): without a stream, though the catch is the stream handler's twin.
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 0, 'a road without a stream is not said with a stream\'s word')
   })
 
   it('the upload again fails: the notice is the client\'s as it was — 429 with its hour, no second request', async () => {
@@ -732,6 +736,25 @@ describe('/v1/chat/completions: what the client gets when the switch is not the 
     assert.deepEqual(modelsMarked(SECOND.email), [], 'nothing is charged to the account the upload failed on')
     assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
     assert.equal(named(lines, BEGUN).length, 0)
+    // The road's word here too (Qwen2API-v0t): the upload's failure does not make the road a stream's.
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, lines().join('\n'))
+  })
+
+  it('the upload again fails, with a stream: the same 429, said as the stream road says its failures', async () => {
+    noticeThenAnswer(answer('pong'))
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    const { req, res } = await throughMiddleware(withPicture({ stream: true }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.code, 'insufficient_quota')
+    assert.equal(sent.length, 1)
+    assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
+    // The stream road's own word, as it always was (Qwen2API-v0t): the two roads are told apart.
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 0)
   })
 
   it('the upload again throws: the same — said as the switch\'s own, and not as a failure of the application', async () => {
@@ -747,8 +770,9 @@ describe('/v1/chat/completions: what the client gets when the switch is not the 
     assert.equal(sent.length, 1)
     assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
     assert.equal(named(lines, '附件重新上传出错').length, 0, 'the upload\'s failure is not the application\'s')
-    // From here the 429 is the controller's on this road: the handler let the notice out to the retry for the switch.
-    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 1, lines().join('\n'))
+    // From here the 429 is the controller's on this road: the handler let the notice out to the retry
+    // for the switch. Said with the road's word (Qwen2API-v0t): without a stream, as the handler's is.
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, lines().join('\n'))
   })
 
   it('the request is bound by hand, with no bytes kept: not asked again — 429, the pair marked, as under Qwen2API-0mj', async () => {
@@ -957,6 +981,45 @@ describe('a stream that already said something to its client: no switch — what
     assert.equal(sent.length, 1)
     assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
     assert.equal(named(lines, 'daily_limit_reupload').length, 0, lines().join('\n'))
+  })
+
+  it('/v1/chat/completions with tools, the upload on the next account failing: the turn handler\'s own line, not the controller\'s (Qwen2API-v0t)', async () => {
+    // The notice as the turn's whole answer; the upload again fails, so there is nowhere for the
+    // runtime to take the turn. The error frame is the client's, said by the agent road's handler.
+    noticeThenAnswer(turn)
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    const { req, res } = await throughMiddleware(withPicture({ stream: true, tools: TOOLS }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.match(res.output, /"code":"insufficient_quota"/)
+    assert.doesNotMatch(res.output, /pong/)
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email, SECOND.email])
+    assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
+    assert.equal(named(lines, 'error AGENT OpenAI Agent 回合处理失败').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 0, 'the agent road is not said with the plain catch\'s word')
+  })
+
+  it('/v1/chat/completions with tools, reasoning out before the notice: no switch is asked at all, and the turn handler\'s line is the failure\'s (Qwen2API-v0t)', async () => {
+    // What went out is not taken back: the runtime does not ask the upload, and answers the
+    // notice with the error frame itself — its own line, never the controller's.
+    reasoningThenNotice()
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    const { req, res } = await throughMiddleware(withPicture({ stream: true, tools: TOOLS, enable_thinking: true }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.match(res.output, /Let me look at it\./)
+    assert.match(res.output, /"code":"insufficient_quota"/)
+    assert.equal(res.statusCode, 200, 'the stream was begun with the reasoning')
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email], 'nothing uploaded again: the reasoning was already out')
+    assert.equal(named(lines, 'daily_limit_reupload').length, 0, lines().join('\n'))
+    assert.equal(named(lines, 'error AGENT OpenAI Agent 回合处理失败').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 0, 'the agent road is not said with the plain catch\'s word')
   })
 
   it('/v1/messages with a stream: a thinking block was shown — the error event ends the stream, nothing is uploaded again', async () => {
