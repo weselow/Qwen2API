@@ -82,7 +82,9 @@
             <option :value="200">200</option>
           </select>
         </div>
-        <div class="flex space-x-2 items-center">
+        <!-- The pager wraps inside too (a long language on a phone): each control takes a line of its own
+             instead of breaking its text. gap-x, not space-x: a wrapped control starts at the same left edge -->
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-2">
           <span class="text-gray-700">{{ t('dash.totalItems', { n: totalItems }) }}</span>
           <button
             @click="changePage(currentPage - 1)"
@@ -111,7 +113,9 @@
       <!-- 多选操作区 -->
       <!-- The same on a phone: the delete-all button takes a line of its own instead of going past the right edge -->
       <div class="flex flex-wrap justify-between items-center gap-y-2 px-4 mb-4">
-        <div class="flex items-center space-x-3">
+        <!-- The same inside this group: the select-all label and the delete button take a line each.
+             gap-x, not space-x: a wrapped control starts at the same left edge -->
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <label class="inline-flex items-center cursor-pointer group">
             <div class="relative">
               <input type="checkbox"
