@@ -50,10 +50,13 @@ const tokenWith = label => 'eyJhbGciOiJub25lIn0.' + Buffer.from(JSON.stringify({
 const cookie = (name, value, domain = 'chat.qwen.ai') => ({ name, value, domain, path: '/', secure: true })
 
 // Poll until the condition holds: the app's renewals may run in the background.
-async function until(condition, timeoutMs = 5000) {
+// `what` names the wait in the error. The timeout is a number, and only a number:
+// a message in its place once made an endless wait, since a broken deadline never passes.
+async function until(condition, timeoutMs = 5000, what = 'condition') {
+    if (typeof timeoutMs !== 'number') throw new TypeError(`until(condition, timeoutMs, what): the second argument is the timeout in ms, got ${typeof timeoutMs}`)
     const deadline = Date.now() + timeoutMs
     while (!(await condition())) {
-        if (Date.now() > deadline) throw new Error('condition not met in time')
+        if (Date.now() > deadline) throw new Error(`${what} not met in ${timeoutMs} ms`)
         await new Promise(resolve => setTimeout(resolve, 10))
     }
 }
@@ -1850,7 +1853,7 @@ test('the client going away while the worker has answered nothing of the complet
         : (res, req) => { taking = { res, req }; stream.watch(res, req) })
     const req = leavingRequest()
     const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
-    await until(() => taking !== null, 'the call reached the worker')
+    await until(() => taking !== null, 5000, 'the call reached the worker')
 
     req.leave()
 
@@ -1876,7 +1879,7 @@ test('the client going away while qwen.ai’s head is waited for: the relay is h
     scripted(stream)
     const req = leavingRequest()
     const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
-    await until(() => opened, 'the relay is open')
+    await until(() => opened, 5000, 'the relay is open')
     // The app has the worker's answer under way and waits for its first event.
     await new Promise(resolve => setTimeout(resolve, 50))
     assert.equal(completionsCalls().length, 1)
