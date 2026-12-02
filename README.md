@@ -443,7 +443,10 @@ Qwen2API/
     │   └── views/                   # 页面组件
     │       ├── auth.vue             # 认证页面
     │       ├── dashboard.vue        # 仪表板页面
-    │       └── settings.vue         # 设置页面
+    │       ├── settings.vue         # 设置页面
+    │       ├── statistics.vue       # 统计页面
+    │       ├── clients.vue          # 按密钥查看客户端（每个 API 密钥的客户端地址）
+    │       └── chat.vue             # ChatCompletion API 测试页面
     ├── package.json                 # 前端依赖配置
     ├── package-lock.json
     ├── index.html                   # 前端入口HTML

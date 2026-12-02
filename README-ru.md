@@ -431,7 +431,10 @@ Qwen2API/
     │   └── views/                   # Компоненты страниц
     │       ├── auth.vue             # Страница авторизации
     │       ├── dashboard.vue        # Панель управления
-    │       └── settings.vue         # Страница настроек
+    │       ├── settings.vue         # Страница настроек
+    │       ├── statistics.vue       # Страница статистики
+    │       ├── clients.vue          # Клиенты по ключам (адреса клиентов каждого ключа API)
+    │       └── chat.vue             # Проверка ChatCompletion API
     ├── package.json                 # Конфигурация фронтенд-зависимостей
     ├── package-lock.json
     ├── index.html                   # Входной HTML фронтенда

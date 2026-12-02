@@ -316,6 +316,26 @@ async function main() {
     assert.equal(login.status, 200)
     assert.equal((await login.json()).isAdmin, true)
 
+    // The client of a request is the last entry of X-Forwarded-For — the one the proxy step the
+    // application trusts wrote (src/server.js, `trust proxy`; src/utils/key-clients.js) — read through
+    // the runtime's socket. That reading is Bun's here, where the gate's twin of this check does not
+    // run (tests/key-clients.test.js is node:test; Qwen2API-1ja). The request that asks is counted
+    // before it is answered: the addresses are documentation ones (RFC 5737).
+    const forwarded = await request('/api/keyClients', {
+      headers: { 'x-api-key': API_KEY, 'X-Forwarded-For': '198.51.100.7, 203.0.113.9' }
+    })
+    assert.equal(forwarded.status, 200, 'the administrator asks for the clients of the keys')
+    const { keys, rejected } = await forwarded.json()
+    const administrator = keys.find(row => row.isAdmin && row.key === API_KEY)
+    assert.ok(administrator, 'the administrator’s key is in the answer')
+    // The last entry of the header, and not the one to the left of it; the key's other client is the
+    // socket's address, of every request before this one.
+    assert.deepEqual(administrator.clients.map(client => client.ip).sort(), ['127.0.0.1', '203.0.113.9'],
+      'the clients of the administrator’s key: the socket’s address, and the last entry of X-Forwarded-For')
+    assert.equal(administrator.clients.find(client => client.ip === '203.0.113.9').requests, 1)
+    assert.ok(!rejected.clients.some(client => client.ip === '203.0.113.9'), 'a request with the key is a client of its key, not of the rejected')
+    console.log('PASS: the client behind the trusted proxy step is the last entry of X-Forwarded-For (req.ip under Bun)')
+
     const uploadBoundary = 'bun-smoke-upload-boundary'
     const uploadFields = Array.from({ length: 33 }, () =>
       `--${uploadBoundary}\r\nContent-Disposition: form-data; name="prompt"\r\n\r\ntext\r\n`

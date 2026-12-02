@@ -70,7 +70,8 @@
       </div>
 
       <!-- 分页控制区 -->
-      <div class="flex justify-between items-center px-4 mb-4">
+      <!-- On a phone the two groups do not fit on one line: the row wraps, and the pager takes a line of its own -->
+      <div class="flex flex-wrap justify-between items-center gap-y-2 px-4 mb-4">
         <div class="flex items-center space-x-2">
           <span class="text-gray-700">{{ t('dash.perPage') }}</span>
           <select v-model="pageSize" @change="changePageSize" class="rounded-lg border-gray-300 bg-white/50 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 transition-all duration-300">
@@ -108,7 +109,8 @@
       </div>
 
       <!-- 多选操作区 -->
-      <div class="flex justify-between items-center px-4 mb-4">
+      <!-- The same on a phone: the delete-all button takes a line of its own instead of going past the right edge -->
+      <div class="flex flex-wrap justify-between items-center gap-y-2 px-4 mb-4">
         <div class="flex items-center space-x-3">
           <label class="inline-flex items-center cursor-pointer group">
             <div class="relative">
