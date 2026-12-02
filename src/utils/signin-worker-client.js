@@ -17,6 +17,10 @@ const { proxyLabelOf } = require('./proxy-label')
  * Since Qwen2API-3bo a streamed call is ended by the caller's signal while the
  * worker has not answered yet — closed, as a relay the app is done with is: the
  * connection going is the worker's one word for the app giving a call up.
+ * Since Qwen2API-0d3 a whole-answer call is ended by it too (postWorker: the
+ * request is cancelled at once, not at its budget's end) — the app's side of
+ * it, for the worker does not watch the connection of a whole-answer call, and
+ * the fetch in the page goes on to qwen.ai's answer as it did.
  *
  * Credentials travel only in request bodies over the internal network and are
  * never logged: error paths log worker status codes, never payloads. Since
@@ -117,7 +121,7 @@ function workerHeaders() {
  * carrying the worker's own code (workerCode) for the log.
  * @param {Error & {response?: object}} error - As axios rejected it
  * @param {boolean} [timedOut] - A budget this module ran itself ran out
- * @param {boolean} [cancelled] - The app's own signal ended the call (Qwen2API-3bo)
+ * @param {boolean} [cancelled] - The app's own signal ended the call (Qwen2API-3bo; a whole-answer call too since Qwen2API-0d3)
  */
 function workerFailure(error, timedOut = false, cancelled = false) {
     if (error.response) {
@@ -154,19 +158,43 @@ function workerFailure(error, timedOut = false, cancelled = false) {
 /**
  * POST to the worker and return the axios response. Every worker failure
  * leaves as a SigninError carrying the worker's own code (workerCode) for the log.
+ * @param {string} path
+ * @param {Object} payload
  * @param {number} [timeoutMs] - Defaults to the configured worker budget: a
  *   full sign-in may wait in the worker's login line before it runs (Qwen2API-43a)
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - Since Qwen2API-0d3 (2026-12-02): the app's own signal, for a client that went away while
+ *   the call was out — as egressStream takes it since Qwen2API-3bo. Aborting it cancels the request at once, not at its budget's
+ *   end, and the call ends in a SigninError with `cancelled`: the app gave the call up, nothing failed. A signal already ended
+ *   when the call is made: the worker is not asked. What ends here is the app's side alone — the worker watches the connection of
+ *   a streamed call and not of a whole-answer one, so the call in the page goes on to qwen.ai's answer or its timer
+ * @returns {Promise<import('axios').AxiosResponse>}
+ * @throws {SigninError} the worker refused, or could not be reached; the call was ended here, by the caller's signal (`cancelled`)
  */
-async function postWorker(path, payload, timeoutMs = config.signinWorkerTimeoutMs) {
+async function postWorker(path, payload, timeoutMs = config.signinWorkerTimeoutMs, { signal } = {}) {
+    const controller = new AbortController()
+    // Since Qwen2API-0d3 (2026-12-02): the app's own signal, as egressStream takes it — through a controller of this call's own: axios
+    // listens to a signal nobody else does, and the listener on the caller's comes off with the call, however it ended, so that a
+    // signal living through many calls (a request's polls) collects none.
+    let left = false
+    const onLeft = () => {
+        left = true
+        controller.abort()
+    }
+    if (signal?.aborted) onLeft()
+    else signal?.addEventListener('abort', onLeft, { once: true })
     let response
     try {
         response = await axios.post(`${config.signinWorkerUrl}${path}`, payload, {
             headers: workerHeaders(),
             timeout: timeoutMs,
-            maxRedirects: 0
+            maxRedirects: 0,
+            signal: controller.signal
         })
     } catch (error) {
-        throw workerFailure(error)
+        throw workerFailure(error, false, left)
+    } finally {
+        signal?.removeEventListener('abort', onLeft)
     }
     return response
 }
@@ -272,7 +300,9 @@ const EGRESS_OPEN_MARGIN_MS = 60000
  * The HTTP budget is the worker's own on top of the call: an account's call
  * can wait behind that account's sign-in, and then for its page to open.
  * Giving up earlier would not stop the worker — it would leave a chat behind
- * and have the client's retry create another.
+ * and have the client's retry create another. Since Qwen2API-0d3 that is what a
+ * client that went away makes of it all the same: its call is not waited out
+ * here (`signal`), and what the worker was asked goes on without the app.
  *
  * @param {string} email
  * @param {Object} [account] - Account (its proxy opens the page)
@@ -282,14 +312,20 @@ const EGRESS_OPEN_MARGIN_MS = 60000
  * @param {Object<string,string>} [request.headers]
  * @param {string} [request.body] - Passed through as text
  * @param {number} [request.timeoutMs] - Budget for the call inside the page
+ * @param {Object} [options]
+ * @param {AbortSignal} [options.signal] - Since Qwen2API-0d3 (2026-12-02): the send's signal (request.js#postChatRequest; of a poll, made
+ *   from the client's watch — utils/client-gone.js#callWhileClientStays). A client that went away while the call was out cancels the
+ *   request to the worker at once (postWorker); listened to until the worker answered. The call in the page is not the app's to
+ *   cancel: the worker does not watch the connection of a whole-answer call, and the page goes on to qwen.ai's answer or its timer
  * @returns {Promise<{status:number, headers:Object, body:string, url:string, redirected:boolean, cookies:Object[]}>}
- * @throws {SigninError} signin_account_removed — the app no longer has the account (refuseRemoved)
+ * @throws {SigninError} the call was ended here, by the caller's signal (`cancelled`, Qwen2API-0d3);
+ *   signin_account_removed — the app no longer has the account (refuseRemoved)
  */
-async function egress(email, account, { url, method = 'POST', headers = {}, body, timeoutMs = 30000 }) {
+async function egress(email, account, { url, method = 'POST', headers = {}, body, timeoutMs = 30000 }, { signal } = {}) {
     refuseRemoved(email)
     const answer = (await postWorker('/egress', {
         email, url, method, headers, body, timeoutMs, proxy: resolveProxyUrl(account), ...proxyLabel(account)
-    }, timeoutMs + config.signinWorkerTimeoutMs + EGRESS_OPEN_MARGIN_MS)).data
+    }, timeoutMs + config.signinWorkerTimeoutMs + EGRESS_OPEN_MARGIN_MS, { signal })).data
     if (!Number.isInteger(answer?.status) || typeof answer.body !== 'string' || !Array.isArray(answer.cookies)) {
         throw new SigninError('signin_upstream_error', 502, 'Signin worker returned a malformed egress.')
     }

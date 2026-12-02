@@ -740,7 +740,9 @@ const sendChatRequest = async (body, options = {}) => {
     const breakerContext = assertChatChallengeBreakerClosed(currentAccount)
     // Since Qwen2API-056 (2026-12-01): the send's signal — the client's leaving, for the two calls the send makes while nobody reads their
     // answer yet: chats/new, and completions up to its head (utils/client-gone.js#signalForTheSend). A client that goes away meanwhile ends
-    // the send at once, with ClientGoneError, and the call where its road can cancel it; before, the call went on to qwen.ai's answer — on
+    // the send at once, with ClientGoneError, and the call where its road can cancel it — which, since Qwen2API-0d3, is the
+    // worker's whole-answer road too (browser-egress.js#postChat: the request to the worker is cancelled, not waited out); before, the
+    // call went on to qwen.ai's answer — on
     // prod a page stayed busy for 120–170 s after its client was gone. The send over, the answer is the reader's, which closes it for the
     // client as it always did (consumeWhileClientStays): the signal is parted from the client then.
     const send = signalForTheSend(options.client || null)
@@ -1039,8 +1041,10 @@ const postChatRequest = async (body, options, currentAccount, currentToken, brea
  * @param {string} model
  * @param {Object} [account] - 当前账户对象（用于解析账号级代理）
  * @param {Object} [options]
- * @param {AbortSignal|null} [options.signal] - Since Qwen2API-056: the send's signal (sendChatRequest). The client going away while
- *   the call is out cancels it — on axios by the signal, on the egress by ending the wait (browser-egress.js#postChat) —, and
+ * @param {AbortSignal|null} [options.signal] - Since Qwen2API-056: the send's signal (sendChatRequest; since Qwen2API-0d3 the image and
+ *   video generation makes one of its client's watch for the chats/new it asks directly, utils/client-gone.js#callWhileClientStays). The
+ *   client going away while the call is out cancels it — on axios by the signal, on the egress by the signal too since Qwen2API-0d3
+ *   (browser-egress.js#postChat closes the request to the worker; until then it ended the wait alone) —, and
  *   the call ends in ClientGoneError, whatever the transport says of it: nothing failed, and nobody is left to answer.
  * @returns {Promise<string>} Chat ID; failures throw a sanitized ChatCreationError
  */
