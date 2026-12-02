@@ -158,6 +158,22 @@
  * gone while the first attempt was out — is counted
  * (`app.wholeAnswerRetry.clientLeft`, the stream's with a word of its own), not
  * listed as unknown.
+ *
+ * Since Qwen2API-h4n (2026-12-02) it knows the upload switch: a request bound to
+ * the account of its upload — its pictures went up from that account's page — that
+ * met the daily-limit notice there has the same pictures uploaded again on the next
+ * account for the model, and is asked once more on it (utils/upload-switch.js,
+ * src/utils/whole-answer-retry.js). The upload's own line is counted —
+ * `app.dailyLimitReupload.reuploaded`, with the files it took —, the request's whole
+ * retry made for it — a begun line by its reason
+ * (`app.wholeAnswerRetry.daily_limit_reupload`), a delivered line
+ * (`app.dailyLimitReupload.delivered`) —, and the three ways it is not made, by why
+ * (`app.dailyLimitReupload.notMade`): no account left for the model is the quota's,
+ * as every account out is; an upload that failed is said by the upload's own error
+ * lines; a request bound with no pictures kept is not a way of the app's own, and is
+ * complained of. The switches the Anthropic stream and the agent runtime make inside
+ * their own stream and turn are the lines they always wrote
+ * (`app.dailyLimitRetry.stream`, `.agent`), and their lines of delivery.
  */
 
 // Terminal colors, as the logger writes them on a console.
@@ -211,6 +227,9 @@ const TAKES_A_FAILURE = 'upstream_5xx'
 // reason comes from one worker code's own, so the worker line that pairs with a taken refusal is one code's own too.
 const TAKES_CHATS_NEW = 'chats_new_timeout'
 const CHATS_NEW_TIMEOUT_CODE = 'egress_timeout'
+// Since Qwen2API-h4n (2026-12-02): the reason of the whole retry made after the pictures of a request bound to the
+// account of its upload were uploaded again on another account (src/utils/whole-answer-retry.js#DAILY_LIMIT_REUPLOAD).
+const DAILY_LIMIT_REUPLOAD = 'daily_limit_reupload'
 // How long before an app line a navigation's wait that ran out may lie and still be the reload
 // that cut the picture or the video the line is about: that long after the worker gave up
 // waiting, the app may still be writing its error (a slow reload).
@@ -779,7 +798,9 @@ function readAppLine(report, level, message, at) {
         // in the line. A stream's begun retries are counted on their own as well.
         // The daily-limit notice's switches (Qwen2API-0mj, Qwen2API-jy9) are a begun line each, by their
         // reason (daily_limit_notice); so since Qwen2API-27f are the switches for a session qwen.ai refused
-        // (session_refused): one begun line per switch, under the same two words of the retry.
+        // (session_refused): one begun line per switch, under the same two words of the retry. Since
+        // Qwen2API-h4n so is the request's one re-ask with its pictures uploaded again on another account
+        // (daily_limit_reupload) — read as every reason is, and with the upload switch's own (readAppLine).
         bump(report, 'app.wholeAnswerRetry')
         bump(report, `app.wholeAnswerRetry.${found[2]}`)
         if (found[1] === '流式') bump(report, 'app.wholeAnswerRetry.stream')
@@ -828,6 +849,10 @@ function readAppLine(report, level, message, at) {
         // ...and the retried answer reached the client.
         bump(report, 'app.wholeAnswerRetry.delivered')
         if (found[1] === '流式') bump(report, 'app.wholeAnswerRetry.stream.delivered')
+        // Since Qwen2API-h4n (2026-12-02): the whole retry made after the pictures of a request bound to the account of its
+        // upload went up again on another account (utils/whole-answer-retry.js#run) — delivered. Counted with the upload
+        // switch's own (app.dailyLimitReupload.*).
+        if (found[2] === DAILY_LIMIT_REUPLOAD) bump(report, 'app.dailyLimitReupload.delivered')
         // Of the retries that took a failure, the earliest one still open is delivered. The delivered line carries
         // the reason of the request's last attempt (utils/whole-answer-retry.js, `run`): upstream_5xx where the
         // retried answer came, or — where that answer was the daily-limit notice and the request was switched for it —
@@ -882,6 +907,26 @@ function readAppLine(report, level, message, at) {
         bump(report, 'app.dailyLimitRetry.stream')
     } else if (/\(daily_limit_retry\); retrying with a different healthy account$/.test(message)) {
         bump(report, 'app.dailyLimitRetry.agent')
+    } else if ((found = /^附件重新上传 \(daily_limit_reupload\)：(\d+) 个文件（(\d+) 字节）上传到账户 \S+，请求改在该账户上进行$/.exec(message))) {
+        // Since Qwen2API-h4n (2026-12-02): the pictures of a request bound to the account of its upload were uploaded
+        // again on another account for the model (utils/upload-switch.js), for the daily-limit notice the first one
+        // gave; the request is asked once more there — by the whole retry (a begun line by its reason follows), or
+        // inside the Anthropic stream or an agent's turn (their own lines). Counted with the files it took. The account
+        // on the line goes nowhere; the upload's own lines are counted as every upload's are.
+        bump(report, 'app.dailyLimitReupload.reuploaded')
+        bump(report, 'app.dailyLimitReupload.files', Number(found[1]))
+    } else if ((found = /^附件重新上传未进行 \(daily_limit_reupload, 原因: (nothing_kept|no_account|upload_failed)\)$/.exec(message))) {
+        // The same switch, not made — and the notice answered as it was before (utils/upload-switch.js): by why.
+        // `no_account`: every other account is kept from the model, the quota's doing as "every account out" is —
+        // no complaint of this line's own. `upload_failed`: the upload's own error lines say it, and are complained
+        // of there. `nothing_kept`: a request bound to an account with no pictures kept by its middleware — not a way
+        // of the app's own, complained of when the feed is over (complaints).
+        bump(report, 'app.dailyLimitReupload.notMade')
+        bump(report, `app.dailyLimitReupload.notMade.${found[1]}`)
+    } else if (message === '附件重新上传出错 (daily_limit_reupload)') {
+        // The switch fell under the application (src/utils/whole-answer-retry.js#run): the error is on the lines after,
+        // and the client got the notice's 429, as before the switch existed. Complained of when the feed is over.
+        bump(report, 'app.dailyLimitReupload.error')
     } else if (message.includes(' 的额度在所有可用账户上已用尽，最早 ')) {
         // Every account with a valid token is out of the request's model (Qwen2API-0mj; src/utils/request.js
         // #sendChatRequest): the client got a 429 with the wait of the soonest mark. Counted, and no complaint
@@ -1067,6 +1112,16 @@ function complaints(report) {
     const notDelivered = count('app.wholeAnswerRetry.taken') - count('app.wholeAnswerRetry.taken.delivered')
     if (notDelivered > 0) {
         why.push(`${notDelivered} failure(s) the whole retry took whose retried answer has not reached the client — the retry failed without a line of its own, or its client went away, or it is still under way`)
+    }
+    // Since Qwen2API-h4n (2026-12-02): the upload switch of the daily limit — a request bound to the account of its
+    // upload has its pictures uploaded again on another account (utils/upload-switch.js). A request bound with no
+    // pictures kept is not a way of the app's own — the middleware keeps every upload —: looked at. So is a switch that
+    // fell under the application; its client got the notice's 429, as before the switch existed. The other two ways it
+    // is not made are the quota's and the upload's own (readAppLine).
+    const unkept = count('app.dailyLimitReupload.notMade.nothing_kept')
+    if (unkept) why.push(`${unkept} request(s) bound to the account of an upload that kept no pictures: the upload switch of the daily limit was not made`)
+    if (count('app.dailyLimitReupload.error')) {
+        why.push(`${count('app.dailyLimitReupload.error')} upload switch(es) of the daily limit fell under the application: the error is on the lines after`)
     }
     // The worker's own answer to an egress call that was not a success. The app's
     // line says which code when the app's log is in the feed; the worker's alone still says it happened.

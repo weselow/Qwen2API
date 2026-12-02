@@ -51,6 +51,7 @@ let sendChatRequest = async () => ({ status: false, response: null })
 requestModule.sendChatRequest = (...args) => sendChatRequest(...args)
 const wholeAnswerRetry = require('../src/utils/whole-answer-retry')
 const browserEgress = require('../src/utils/browser-egress.js')
+const { ClientGoneError } = require('../src/utils/client-gone')
 const { ChatCreationError, UpstreamResponseError, ContextExternalizationError } = require('../src/utils/upstream-error')
 const { handleChatCompletion } = require('../src/controllers/chat.js')
 const { handleAnthropicMessages } = require('../src/controllers/anthropic.js')
@@ -421,6 +422,32 @@ describe('an image, /v1/chat/completions: the client leaving takes the generatio
       nothingAnswered(res, logs)
     })
 
+  it('while the link is looked for in the chat: the lookup that is out when the client leaves is cancelled at once — its signal aborts, and its own answer is not waited for (Qwen2API-0d3)',
+    SOON, async context => {
+      const logs = recordedErrors(context)
+      const req = liveRequest({ body: T2I })
+      const res = bunResponse()
+      // The answer ends with no picture in it: the link is looked for in the chat.
+      generation = () => relayed(body([drawing()]))
+      // What the real egressJson does with a signal since Qwen2API-0d3 (browser-egress.js#egressJson): ends the call when it aborts,
+      // in ClientGoneError — and says nothing until then, as qwen.ai silent does.
+      let held = null
+      pageAnswer = context => new Promise((resolve, reject) => {
+        held = context.signal
+        held.addEventListener('abort', () => reject(new ClientGoneError()), { once: true })
+      })
+
+      const handling = handleImageVideoCompletion(req, res)
+      await until(() => pageCalls.length === 1, 'the first lookup in the chat')
+      assert.equal(held.aborted, false, 'the lookup is given a signal, live while the client stays')
+      req.leave()
+      await handling
+
+      assert.equal(held.aborted, true, 'the client’s leaving is the signal of the lookup that was out')
+      assert.equal(pageCalls.length, 1, 'one lookup was out when the client left; no second one')
+      nothingAnswered(res, logs)
+    })
+
   it('a generation that really fails, the client staying: still an error, still logged', async context => {
     const logs = recordedErrors(context)
     const req = liveRequest({ body: T2I })
@@ -571,6 +598,30 @@ describe('an image, the OpenAI endpoints', () => {
     nothingAnswered(res, logs)
   })
 
+  it('/v1/images/generations: the chats/new that is out when the client leaves is cancelled at once — its signal aborts while it is out, and sends no generation (Qwen2API-0d3)',
+    SOON, async context => {
+      const logs = recordedErrors(context)
+      const req = liveRequest({ body: PROMPT })
+      const res = bunResponse()
+      // What generateChatID does with a signal (Qwen2API-056), on either road: ends the call when it aborts, in ClientGoneError. The
+      // generation call makes one of the client's watch for its own chats/new since Qwen2API-0d3 (utils/client-gone.js#callWhileClientStays).
+      let held = null
+      createChat = (token, model, account, type, options) => new Promise((resolve, reject) => {
+        held = options.signal
+        held.addEventListener('abort', () => reject(new ClientGoneError()), { once: true })
+      })
+
+      const handling = handleOpenAIImagesGeneration(req, res)
+      await until(() => held !== null, 'the chat is being made')
+      assert.equal(held.aborted, false, 'the chats/new is given a signal, live while the client stays')
+      req.leave()
+      await handling
+
+      assert.equal(held.aborted, true, 'the client’s leaving is the signal of the chats/new that was out')
+      assert.equal(generationCalls, 0)
+      nothingAnswered(res, logs)
+    })
+
   it('/v1/images/edits, the client staying: the edited picture, as before', async context => {
     const logs = recordedErrors(context)
     const req = liveRequest({ body: EDIT })
@@ -625,6 +676,56 @@ describe('a video', () => {
       await handleOpenAIVideoGeneration(req, res)
 
       assert.equal(pageCalls.length, 1, 'the poll that was out when the client left is the last')
+      nothingAnswered(res, logs)
+    })
+
+  it('/v1/videos: the poll that is out when the client leaves is cancelled at once — its signal aborts while it is out, and its own answer is not waited for (Qwen2API-0d3)',
+    SOON, async context => {
+      const logs = recordedErrors(context)
+      const req = liveRequest({ body: PROMPT })
+      const res = bunResponse()
+      generation = () => relayed(body([taskAnswer()]))
+      // What the real egressJson does with a signal since Qwen2API-0d3 (browser-egress.js#egressJson): ends the call when it aborts,
+      // in ClientGoneError — and says nothing until then, as qwen.ai silent does.
+      let held = null
+      pageAnswer = context => new Promise((resolve, reject) => {
+        held = context.signal
+        held.addEventListener('abort', () => reject(new ClientGoneError()), { once: true })
+      })
+
+      const handling = handleOpenAIVideoGeneration(req, res)
+      await until(() => pageCalls.length === 1, 'the first poll of the task')
+      assert.equal(held.aborted, false, 'the poll is given a signal, live while the client stays')
+      req.leave()
+      await handling
+
+      assert.equal(held.aborted, true, 'the client’s leaving is the signal of the poll that was out')
+      assert.equal(pageCalls.length, 1, 'the poll that was out when the client left is the last')
+      nothingAnswered(res, logs)
+    })
+
+  it('while the task is looked for in the chat: the lookup that is out when the client leaves is cancelled at once — its signal aborts, and its own answer is not waited for (Qwen2API-0d3)',
+    SOON, async context => {
+      const logs = recordedErrors(context)
+      const req = liveRequest({ body: T2V })
+      const res = bunResponse()
+      // The answer ends with neither a link nor a task in it: the task is looked for in the chat, five times.
+      generation = () => relayed(body([picture('')]))
+      // As for a poll of the task: the real egressJson ends the call when its signal aborts, and says nothing until then.
+      let held = null
+      pageAnswer = context => new Promise((resolve, reject) => {
+        held = context.signal
+        held.addEventListener('abort', () => reject(new ClientGoneError()), { once: true })
+      })
+
+      const handling = handleImageVideoCompletion(req, res)
+      await until(() => pageCalls.length === 1, 'the first lookup in the chat')
+      assert.equal(held.aborted, false, 'the lookup is given a signal, live while the client stays')
+      req.leave()
+      await handling
+
+      assert.equal(held.aborted, true, 'the client’s leaving is the signal of the lookup that was out')
+      assert.equal(pageCalls.length, 1, 'one lookup was out when the client left; no second one, and the task is never polled')
       nothingAnswered(res, logs)
     })
 

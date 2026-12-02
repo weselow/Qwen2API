@@ -10,6 +10,9 @@ const { stripAgentTags } = require('../utils/agent-turn.js')
 const { createUpstreamResponseFilter } = require('../utils/sse.js')
 const { watchClient, isClientGone, consumeWhileClientStays } = require('../utils/client-gone.js')
 const { createWholeAnswerRetry } = require('../utils/whole-answer-retry.js')
+// Since Qwen2API-h4n (2026-12-02): the pictures of a request bound to the account of its upload, uploaded again on
+// another account when that one answers with the daily-limit notice.
+const { uploadAgain } = require('../utils/upload-switch.js')
 const accountManager = require('../utils/account.js')
 const config = require('../config/index.js')
 const { logger } = require('../utils/logger')
@@ -180,6 +183,9 @@ const appendRetryHintToRequestBody = (requestBody, hint) => {
  * @param {boolean} [options.accountPinned] - Since Qwen2API-q9r (2026-12-01): the request is bound to the account of its
  *   upload (Qwen2API-fjk) — the resends a handler makes on its own name that account (options.currentAccount), and the
  *   agent runtime's failover is not made for it
+ * @param {(notice: Error) => Promise<object|null>} [options.rehomeUploads] - Since Qwen2API-h4n (2026-12-02): the
+ *   controller's — uploads the request's pictures again on another account for the model. The agent runtime's own
+ *   switch for the daily-limit notice of a request bound to its account is made through it; it asks for nothing else
  */
 /**
  * 安全累计 stats——任何异常都吞掉，不影响响应给客户端
@@ -1066,6 +1072,8 @@ const handleStreamResponse = async (res, response, enable_thinking, enable_web_s
  * @param {boolean} [options.accountPinned] - Since Qwen2API-q9r (2026-12-01): the request is bound to the account of its
  *   upload (Qwen2API-fjk) — the resends a handler makes on its own name that account (options.currentAccount), and the
  *   agent runtime's failover is not made for it
+ * @param {(notice: Error) => Promise<object|null>} [options.rehomeUploads] - Since Qwen2API-h4n (2026-12-02): the
+ *   controller's — for the agent handler this dispatches to, as `options.accountPinned` is
  */
 const handleNonStreamResponse = async (res, response, enable_thinking, enable_web_search, model, requestBody = null, options = {}) => {
     if (options.has_tools) {
@@ -1380,9 +1388,30 @@ const handleChatCompletion = async (req, res) => {
         streamed: !!stream,
         spoken: stream ? () => res.headersSent === true : null,
         // Since Qwen2API-0mj (2026-11-30): a request whose pictures were uploaded from an account's page is
-        // served by that account and no other, so the daily-limit notice is not asked again for it.
-        pinned: () => Boolean(req.upload_account)
+        // served by that account and no other — for a session qwen.ai refused it is not asked again (Qwen2API-27f).
+        // For the daily-limit notice it is asked again once, its pictures uploaded again on another account
+        // (Qwen2API-h4n), while `reuploadable` says their bytes are kept; without them it is not, as before.
+        pinned: () => Boolean(req.upload_account),
+        reuploadable: () => (req.uploads?.length || 0) > 0
     })
+    // Since Qwen2API-h4n (2026-12-02): the request as it goes upstream. The middleware's body, as it always was,
+    // until the pictures are uploaded again on another account: from then the one with the links of that upload.
+    // Read where each send and each answer is made, never held by a handler alone — a stream's or a turn's own
+    // resend takes the body of the account the request is on.
+    let body = req.body
+    // ...and the pictures of the request, uploaded again on the next account for the model — for the notice on
+    // the account of its upload (utils/whole-answer-retry.js#run; the agent runtime asks the same inside its
+    // turn, where it switches accounts itself). Null where nothing was done: the notice is answered as it was.
+    // From here the request is that other account's: the next send names it, and the body carries the new links.
+    const rehome = async (notice) => {
+        const moved = await uploadAgain({
+            uploads: req.uploads, account: req.upload_account, model: upstreamModelOf(body), client
+        }, notice)
+        if (!moved) return null
+        body = moved.body(body)
+        req.upload_account = moved.account
+        return { account: moved.account, body }
+    }
     // Whether the attempt being answered warned the client of a context it had to cut
     // (utils/request.js#contextCompacted): the warning is set as the attempt is answered, and taken back
     // when a second request is made for the client — the attempt before it died with nothing answered.
@@ -1393,7 +1422,7 @@ const handleChatCompletion = async (req, res) => {
         // reutilizar el prefijo de historial ya subido (utils/context-prefix-cache.js);
         // sin ella cada turno largo sube y parsea el historial entero. Las MISMAS opciones
         // viajan en los reenvios de correccion (upstreamOptions).
-        const requestMessages = Array.isArray(req.body.messages) ? req.body.messages : []
+        const requestMessages = Array.isArray(body.messages) ? body.messages : []
         // Since Qwen2API-q9r (2026-12-01): whether the request is bound to the account of its upload — its pictures went up
         // from that account's page (Qwen2API-fjk), and no other account can serve it. The handlers' own resends and the agent
         // runtime's failover are told, as the Anthropic stream's switches are by ctx.accountPinned (Qwen2API-m2o).
@@ -1405,10 +1434,10 @@ const handleChatCompletion = async (req, res) => {
             // sends as well, which take these same options (Qwen2API-4l1).
             client,
             contextPrefixKey: buildContextPrefixKey({
-                userId: req.body.user,
+                userId: body.user,
                 model,
                 system: requestMessages.find(message => message?.role === 'system')?.content ?? '',
-                tools: req.body.tools,
+                tools: body.tools,
                 firstMessage: requestMessages.find(message => message?.role !== 'system') ?? null
             })
         }
@@ -1427,11 +1456,12 @@ const handleChatCompletion = async (req, res) => {
                 compactedWarning = false
             }
             second = true
-            return sendChatRequest(req.body, {
+            return sendChatRequest(body, {
                 ...upstreamOptions,
                 ...(refusedSessions.length ? { excludeEmails: [...refusedSessions] } : {}),
                 // The request's pictures were uploaded from this account's page: its chat is made
-                // on it too (Qwen2API-fjk). A request that uploaded nothing names no account here.
+                // on it too (Qwen2API-fjk) — since Qwen2API-h4n from the account of their upload again, where the
+                // notice had them uploaded on another. A request that uploaded nothing names no account here.
                 ...(req.upload_account ? { currentAccount: req.upload_account } : {})
             })
         }
@@ -1456,7 +1486,7 @@ const handleChatCompletion = async (req, res) => {
                 compactedWarning = true
             }
             setResponseHeaders(res, false)
-            return (await handleNonStreamResponse(res, response_data.response, enable_thinking, enable_web_search, model, req.body, {
+            return (await handleNonStreamResponse(res, response_data.response, enable_thinking, enable_web_search, model, body, {
                 has_tools: req.has_tools,
                 tool_choice: req.tool_choice,
                 allowed_tool_names: req.allowed_tool_names,
@@ -1476,7 +1506,10 @@ const handleChatCompletion = async (req, res) => {
                 },
                 // Since Qwen2API-jk9 (2026-11-27): asked of a read that ended in an error, before the
                 // failure is answered — the request's whole retry to make, or not.
-                wholeAnswerRetry: wholeAnswer
+                wholeAnswerRetry: wholeAnswer,
+                // Since Qwen2API-h4n (2026-12-02): for the agent runtime, which switches accounts inside its turn
+                // itself: the pictures of a request bound to the account of its upload, uploaded again on another.
+                rehomeUploads: rehome
             })) === true
         }
         // One answer of this request streamed to the client as it comes; true once it was delivered to its
@@ -1494,7 +1527,7 @@ const handleChatCompletion = async (req, res) => {
             }
 
             setResponseHeaders(res, true)
-            return (await handleStreamResponse(res, response_data.response, enable_thinking, enable_web_search, req.body, {
+            return (await handleStreamResponse(res, response_data.response, enable_thinking, enable_web_search, body, {
                 has_tools: req.has_tools,
                 tool_choice: req.tool_choice,
                 allowed_tool_names: req.allowed_tool_names,
@@ -1514,7 +1547,9 @@ const handleChatCompletion = async (req, res) => {
                 },
                 // Since Qwen2API-6qx (2026-11-29): asked of a stream that died before its first byte reached the
                 // client, before the failure is answered — the request's whole retry to make, or not.
-                wholeAnswerRetry: wholeAnswer
+                wholeAnswerRetry: wholeAnswer,
+                // Since Qwen2API-h4n (2026-12-02): as the answer without a stream has it.
+                rehomeUploads: rehome
             })) === true
         }
         // Since Qwen2API-jk9 (2026-11-27): the first attempt, and — when it dies in a way the whole retry is
@@ -1522,7 +1557,9 @@ const handleChatCompletion = async (req, res) => {
         // when this returns: delivered, or answered with the failure of its second attempt, or gone with its
         // client. With a stream (Qwen2API-6qx) the retry takes only a first attempt that died before a byte of
         // it reached the client.
-        await wholeAnswer.run({ send, refused: refuse, answer: stream ? answerWithStream : answerWithoutStream })
+        // Since Qwen2API-h4n (2026-12-02): `rehome` with it — the pictures of a request bound to the account of its
+        // upload, uploaded again on another account for the notice on that one.
+        await wholeAnswer.run({ send, refused: refuse, answer: stream ? answerWithStream : answerWithoutStream, rehome })
 
     } catch (error) {
         // The client went away and its request was ended for it (the chat's creation, the
@@ -1532,7 +1569,11 @@ const handleChatCompletion = async (req, res) => {
         // Adjunto de contexto caido con tools: 503 reintentable (gemelo del 529 de
         // anthropic.js). Cualquier otra cosa conserva el 500 de siempre.
         const failure = describeUpstreamFailure(error, 500, 503)
-        if (failure.overloaded || failure.code) {
+        // Since Qwen2API-h4n (2026-12-02): a quota's verdict is answered as the 429 it is. The daily-limit notice of a
+        // request bound to the account of its upload comes here when its pictures could not be uploaded again on
+        // another account (utils/whole-answer-retry.js#run), and was answered with the 500 below: the verdict of a
+        // quota carries no code, and is not overloaded. Elsewhere the handlers answer a quota before it comes this far.
+        if (failure.overloaded || failure.code || failure.rateLimited) {
             // Misma forma que produce el traductor compartido para "upstream sobrecargado".
             return writeOpenAIHttpError(res, openAIErrorShape(
                 failure,
@@ -1546,6 +1587,9 @@ const handleChatCompletion = async (req, res) => {
     } finally {
         // The socket outlives the request on keep-alive: its closing later is not this client leaving.
         client.dispose()
+        // Since Qwen2API-h4n (2026-12-02): the pictures the request uploaded, kept with their bytes for another
+        // account's upload — nobody's now: they went up again, or the request is over without the switch.
+        req.uploads = null
     }
 }
 

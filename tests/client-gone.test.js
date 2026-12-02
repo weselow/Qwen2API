@@ -38,7 +38,7 @@ const { logger } = require('../src/utils/logger')
 const { resetChatChallengeBreaker, isRateLimitError, isTransportInterruption } = require('../src/utils/upstream-error')
 const AccountRotator = require('../src/utils/account-rotator')
 const {
-  ClientGoneError, isClientGone, watchClient, consumeWhileClientStays, signalForTheSend, awaitWhileClientStays
+  ClientGoneError, isClientGone, watchClient, consumeWhileClientStays, signalForTheSend, awaitWhileClientStays, callWhileClientStays
 } = require('../src/utils/client-gone')
 const { runOpenAIAgentTurn, collectOpenAIAgentAttempt } = require('../src/utils/openai-agent-runtime')
 
@@ -1428,7 +1428,8 @@ describe('the send’s signal: a client that goes away while the call is out end
   })
 
   it('the helpers: the signal is the client’s, the wait ends with the client, a late answer is kept, and a call that fails is its own failure', HELD, async () => {
-    // A call that cannot be cancelled from here — the worker's whole-answer call: out until qwen.ai answers.
+    // A call that cannot be cancelled from here — one whose road takes no signal: the worker's whole-answer calls take one since
+    // Qwen2API-0d3 (callWhileClientStays, below), and end by it.
     const req = liveRequest()
     const send = signalForTheSend(watchClient(req, ASKING))
     assert.equal(send.signal.aborted, false)
@@ -1460,5 +1461,70 @@ describe('the send’s signal: a client that goes away while the call is out end
     await assert.rejects(
       awaitWhileClientStays(() => Promise.reject(new Error('qwen said no')), new AbortController().signal),
       /qwen said no/)
+  })
+})
+
+// Since Qwen2API-0d3 (2026-12-02): the worker client's whole-answer calls take a signal — a client that goes away while one is out
+// cancels it there and then, where before it was waited out to the worker's answer. The callers that hold a client's watch rather
+// than a send's signal (a chat's detail, a task's status, the STS token, the parse of a file, the chats/new the image and video
+// generation asks for itself) are given one per call: utils/client-gone.js#callWhileClientStays.
+describe('callWhileClientStays: one call on a signal of the client’s, for as long as the client stays (Qwen2API-0d3)', () => {
+  const gone = error => isClientGone(error)
+
+  it('a client that goes away while the call is out aborts the signal the call was given — and the call ends as it says of it', HELD, async () => {
+    const req = liveRequest()
+    const client = watchClient(req, ASKING)
+    let signal = null
+    // What a call that takes a signal does with it, as the worker client's do (signin-worker-client.js#postWorker): it ends when the
+    // signal aborts, in the client's going — which it says itself.
+    const calling = callWhileClientStays(client, given => new Promise((resolve, reject) => {
+      signal = given
+      signal.addEventListener('abort', () => reject(new ClientGoneError()), { once: true })
+    }))
+    await until(() => signal !== null, 'the call was made')
+    assert.equal(signal.aborted, false)
+    req.leave()
+    await assert.rejects(calling, gone)
+    assert.equal(signal.aborted, true, 'the client’s leaving is the signal')
+  })
+
+  it('the signal is the call’s alone: one per call, and off the client with the call — the client’s leaving after it reaches none of them', HELD, async () => {
+    const req = liveRequest()
+    const client = watchClient(req, ASKING)
+    const signals = []
+    for (const answer of ['first', 'second']) {
+      assert.equal(await callWhileClientStays(client, async signal => { signals.push(signal); return answer }), answer)
+    }
+    assert.equal(signals.length, 2)
+    assert.notEqual(signals[0], signals[1], 'a signal per call, not one for the client')
+    req.leave()
+    assert.equal(client.gone(), true, 'the client is gone — and a signal of a call that ended is told of it no more')
+    assert.deepEqual(signals.map(signal => signal.aborted), [false, false])
+  })
+
+  it('a client already gone: the call is not made', async () => {
+    const req = liveRequest()
+    req.leave()
+    let made = 0
+    await assert.rejects(callWhileClientStays(watchClient(req, ASKING), async () => { made += 1 }), gone)
+    assert.equal(made, 0)
+  })
+
+  it('a client gone by the time the call answered gets none of the answer, whatever the call made of its signal', HELD, async () => {
+    // A call that brings its answer back all the same — one whose road missed the signal.
+    const req = liveRequest()
+    await assert.rejects(callWhileClientStays(watchClient(req, ASKING), async () => { req.leave(); return 'late' }), gone)
+  })
+
+  it('without a client the call is made as it is, on a signal nothing aborts; and a failure of the call’s own is not the client’s', HELD, async () => {
+    let signal = null
+    assert.equal(await callWhileClientStays(null, async given => { signal = given; return 'as is' }), 'as is')
+    assert.equal(signal.aborted, false)
+    assert.equal(typeof signal.addEventListener, 'function')
+    await assert.rejects(callWhileClientStays(null, () => Promise.reject(new Error('qwen said no'))), /qwen said no/)
+    // With the client there and staying, the same.
+    const req = liveRequest()
+    await assert.rejects(callWhileClientStays(watchClient(req, ASKING), () => Promise.reject(new Error('qwen said no'))), /qwen said no/)
+    req.leave()
   })
 })

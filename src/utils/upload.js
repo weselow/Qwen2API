@@ -7,7 +7,7 @@ const { getProxyAgent, getChatBaseUrl, applyProxyToAxiosConfig, describeEgress }
 const { buildRequestHeaders } = require('./header-profile')
 // The client of the request, on its way out, ends the upload, the parse and its
 // polls (Qwen2API-4l1): what every step asks before it goes on.
-const { isClientGone, assertClientStays, sleepWhileClientStays } = require('./client-gone')
+const { isClientGone, assertClientStays, sleepWhileClientStays, callWhileClientStays } = require('./client-gone')
 const config = require('../config/index.js')
 
 // Taken when a call is made, not at the top: the egress carries the session
@@ -102,9 +102,13 @@ const unwrapApiData = (response) => {
  * @param {string} authToken - 认证Token
  * @param {number} retryCount - 重试次数
  * @param {Object} [account] - 账户对象（用于解析账号级代理）
+ * @param {AbortSignal|null} [signal] - Since Qwen2API-0d3: the client's leaving as a signal (made for the call by
+ *   utils/client-gone.js#callWhileClientStays). A client that goes away while the call is out cancels the call to the worker at
+ *   once — through the page only; the direct call brings no signal, as before — and it ends in ClientGoneError
  * @returns {Promise<Object>} STS Token响应数据
+ * @throws {ClientGoneError} the client went away while the call was out (Qwen2API-0d3)
  */
-const requestStsToken = async (filename, filesize, filetypeSimple, authToken, retryCount = 0, account) => {
+const requestStsToken = async (filename, filesize, filetypeSimple, authToken, retryCount = 0, account, signal = null) => {
     try {
         // 参数验证
         if (!filename || !authToken) {
@@ -135,7 +139,7 @@ const requestStsToken = async (filename, filesize, filetypeSimple, authToken, re
         const response = viaPage
             ? await browserEgress().egressJson({
                 account, url: UPLOAD_CONFIG.stsTokenUrlOfPage, method: 'POST',
-                body: JSON.stringify(payload), timeoutMs: UPLOAD_CONFIG.timeout
+                body: JSON.stringify(payload), timeoutMs: UPLOAD_CONFIG.timeout, signal
             })
             : await axios.post(UPLOAD_CONFIG.stsTokenUrl, payload, applyProxyToAxiosConfig({
                 // Antidetect: per-account fingerprint headers replace static UA
@@ -195,6 +199,8 @@ const requestStsToken = async (filename, filesize, filetypeSimple, authToken, re
             throw new Error(`获取STS Token失败，状态码: ${response.status}`)
         }
     } catch (error) {
+        // The client went away while the token call was out (Qwen2API-0d3): no failure of it, nothing is said, and it is not retried.
+        if (isClientGone(error)) throw error
         logger.error(`请求STS Token失败 (重试: ${retryCount})`, 'UPLOAD', '', error)
 
         // 403错误特殊处理
@@ -216,7 +222,7 @@ const requestStsToken = async (filename, filesize, filetypeSimple, authToken, re
             logger.warn(`等待 ${delayMs}ms 后重试...`, 'UPLOAD', '⏳')
             await delay(delayMs)
 
-            return requestStsToken(filename, filesize, filetypeSimple, authToken, retryCount + 1, account)
+            return requestStsToken(filename, filesize, filetypeSimple, authToken, retryCount + 1, account, signal)
         }
 
         throw error
@@ -333,9 +339,11 @@ const uploadToOssWithSts = async (fileBuffer, stsCredentials, ossInfo, fileConte
  * @param {Object} [account] - 账户对象（用于解析账号级代理）
  * @param {Object} [options]
  * @param {Object|null} [options.client] - watchClient(req) 的结果：客户已离开时不再请求令牌，
- *   令牌拿到后也不再发送字节（Qwen2API-4l1）；不带则照旧
+ *   令牌拿到后也不再发送字节（Qwen2API-4l1）；不带则照旧。Since Qwen2API-0d3: a client that goes away while the token
+ *   call is out ends it at once — the call to the worker is cancelled, and nothing is retried or sent
  * @returns {Promise<{file_url: string, file_id: string, message: string}>} 包含上传后的URL、文件ID和成功消息。
  * @throws {Error} 如果任何步骤失败。
+ * @throws {ClientGoneError} the client went away before the token, or while its call was out (Qwen2API-4l1, Qwen2API-0d3)
  */
 const uploadFileToQwenOss = async (fileBuffer, originalFilename, authToken, account, options = {}) => {
     try {
@@ -361,14 +369,11 @@ const uploadFileToQwenOss = async (fileBuffer, originalFilename, authToken, acco
         logger.info(`开始上传文件: ${originalFilename} (${filesize} bytes, ${mimeType})`, 'UPLOAD', '📤')
 
         // 第一步：获取STS Token
-        const { credentials, file_info } = await requestStsToken(
-            originalFilename,
-            filesize,
-            filetypeSimple,
-            authToken,
-            0,
-            account
-        )
+        // Since Qwen2API-0d3: the client's going ends the token call that is out at once too — the call to the worker is cancelled for it
+        // (requestStsToken takes a signal, utils/client-gone.js#callWhileClientStays) and comes back as ClientGoneError, let out below as
+        // it is. Until then it was waited out to the worker's answer, for a client that was gone.
+        const { credentials, file_info } = await callWhileClientStays(options.client || null,
+            signal => requestStsToken(originalFilename, filesize, filetypeSimple, authToken, 0, account, signal))
 
         // Gone while the token call was out: the bytes are not sent (Qwen2API-4l1).
         assertClientStays(options.client)
@@ -479,12 +484,15 @@ const parseUploadedTextFile = async (fileId, authToken, account, options = {}) =
     const postViaEgress = async (path, body) => {
         try {
             if (viaPage) {
-                return await browserEgress().egressJson({
-                    account, url: `${baseUrl}${path}`, method: 'POST', body: JSON.stringify(body), timeoutMs
-                })
+                // Since Qwen2API-0d3: the client's going ends the call that is out at once — cancelled on its way to the worker, and back
+                // as ClientGoneError, not tagged below as a failure of the road. Until then it was waited out to the worker's answer.
+                return await callWhileClientStays(client, signal => browserEgress().egressJson({
+                    account, url: `${baseUrl}${path}`, method: 'POST', body: JSON.stringify(body), timeoutMs, signal
+                }))
             }
             return await axios.post(`${baseUrl}${path}`, body, requestConfig)
         } catch (error) {
+            if (isClientGone(error)) throw error
             if (error?.code === 'upstream_waf_challenge') throw parseChallenge(fileId, egress)
             if (error && typeof error === 'object' && !error.egress) {
                 error.egress = egress

@@ -179,10 +179,16 @@ const buildNormalizedMediaItem = (mediaType, url) => {
  * @param {(() => object|null)|null} [requestAccount] - 该请求所用的那一个账户（oneAccountForRequest）：
  *   图片从它的页面传上去，聊天也在它上面建（Qwen2API-fjk）；不带则照旧由轮换器取
  * @param {object|null} [client] - What watchClient(req) returns: gone, the upload is not begun
+ * @param {Array<object>|null} [uploads] - Since Qwen2API-h4n (2026-12-02): the request's uploads — what it put on its
+ *   account's store, each with its bytes and the link it was given. Every upload made here is added to it, as an
+ *   `{ mediaType, mimeType, filename, bytes, url }`; the controller keeps the list until the request is over, so that
+ *   qwen's daily-limit notice on that account can have the same pictures uploaded again on another
+ *   (utils/upload-switch.js). A picture the cache answers is not an upload of this request's, and is not added.
+ *   Without a list nothing is kept, as before
  * @returns {Promise<object|null>} 规范化后的媒体内容项
  * @throws {ClientGoneError} 客户端已离开：不上传，不记错误，原样放行
  */
-const normalizeMediaContentItem = async (item, imgCacheManager, requestAccount = null, client = null) => {
+const normalizeMediaContentItem = async (item, imgCacheManager, requestAccount = null, client = null, uploads = null) => {
     const mediaDescriptor = getMediaDescriptor(item)
     if (!mediaDescriptor?.url) {
         return null
@@ -237,6 +243,13 @@ const normalizeMediaContentItem = async (item, imgCacheManager, requestAccount =
 
         if (mediaType === 'image') {
             imgCacheManager.addCache(signature, uploadResult.file_url)
+        }
+
+        // Since Qwen2API-h4n (2026-12-02): kept with its bytes, for the upload on another account the daily-limit
+        // notice may ask for (utils/upload-switch.js). The bytes are the decoded ones — the base64 of the client's
+        // data URI is not held on to.
+        if (Array.isArray(uploads)) {
+            uploads.push({ mediaType, mimeType, filename, bytes: buffer, url: uploadResult.file_url })
         }
 
         return buildNormalizedMediaItem(mediaType, uploadResult.file_url)
@@ -438,16 +451,19 @@ const formatHistoryMessages = (messages) => {
  * @param {string} chat_type - 聊天类型
  * @param {(() => object|null)|null} [requestAccount] - 该请求所用的那一个账户（oneAccountForRequest）：
  *   消息里的图片在它上面上传，聊天也在它上面建（Qwen2API-fjk）；不带则照旧由轮换器取
+ * @param {object|null} [client] - What watchClient(req) returns: gone, the upload is not begun
+ * @param {Array<object>|null} [uploads] - Since Qwen2API-h4n (2026-12-02): the request's uploads, as
+ *   normalizeMediaContentItem keeps them — the bytes with them, for another account's upload
  * @returns {Promise<Array>} 解析后的消息数组
  */
-const parserMessages = async (messages, thinking_config, chat_type, requestAccount = null, client = null) => {
+const parserMessages = async (messages, thinking_config, chat_type, requestAccount = null, client = null, uploads = null) => {
     try {
         const feature_config = thinking_config
 
         // 如果只有一条消息,使用原有逻辑处理（不标注角色）
         if (messages.length <= 1) {
             logger.network('单条消息，使用原格式处理', 'PARSER')
-            return await processOriginalLogic(messages, thinking_config, chat_type, imgCacheManager, requestAccount, client)
+            return await processOriginalLogic(messages, thinking_config, chat_type, imgCacheManager, requestAccount, client, uploads)
         }
 
         // 多条消息的情况:分离历史消息和最后一条消息
@@ -471,7 +487,7 @@ const parserMessages = async (messages, thinking_config, chat_type, requestAccou
                 if (item.type === 'text') {
                     lastMessageText += item.text || ''
                 } else if (isMediaContentItem(item)) {
-                    const normalizedMediaItem = await normalizeMediaContentItem(item, imgCacheManager, requestAccount, client)
+                    const normalizedMediaItem = await normalizeMediaContentItem(item, imgCacheManager, requestAccount, client, uploads)
                     if (normalizedMediaItem) {
                         finalContent.push(normalizedMediaItem)
                     }
@@ -553,9 +569,11 @@ const parserMessages = async (messages, thinking_config, chat_type, requestAccou
  * @param {string} chat_type - 聊天类型
  * @param {object} imgCacheManager - 图片缓存管理器
  * @param {(() => object|null)|null} [requestAccount] - 该请求所用的那一个账户（oneAccountForRequest），图片在它上面上传
+ * @param {object|null} [client] - What watchClient(req) returns: gone, the upload is not begun
+ * @param {Array<object>|null} [uploads] - Since Qwen2API-h4n (2026-12-02): the request's uploads, as parserMessages keeps them
  * @returns {Promise<Array>} 处理后的消息数组
  */
-const processOriginalLogic = async (messages, thinking_config, chat_type, imgCacheManager, requestAccount = null, client = null) => {
+const processOriginalLogic = async (messages, thinking_config, chat_type, imgCacheManager, requestAccount = null, client = null, uploads = null) => {
     const feature_config = thinking_config
 
     for (let message of messages) {
@@ -573,7 +591,7 @@ const processOriginalLogic = async (messages, thinking_config, chat_type, imgCac
 
             for (let item of message.content) {
                 if (isMediaContentItem(item)) {
-                    const normalizedMediaItem = await normalizeMediaContentItem(item, imgCacheManager, requestAccount, client)
+                    const normalizedMediaItem = await normalizeMediaContentItem(item, imgCacheManager, requestAccount, client, uploads)
                     if (normalizedMediaItem) {
                         newContent.push(normalizedMediaItem)
                     }

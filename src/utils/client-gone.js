@@ -285,13 +285,14 @@ const signalForTheSend = (client) => {
 }
 
 /**
- * `start()`, for as long as the client stays: a client that goes away while the
- * call is out ends the wait at once with ClientGoneError — and the call is not
- * even started for a client already gone. For a call that cannot be cancelled
- * from here, a whole-answer call of the worker's (out on the page until qwen.ai
- * answers); one that takes the signal itself has no need of this. The call goes
- * on where it cannot be stopped, and its answer is still worth something —
- * `keep` is given it as it comes.
+ * `start()`, for as long as the client stays: a client that goes away while
+ * the call is out ends the wait at once with ClientGoneError — and the call
+ * is not even started for a client already gone. For a call that cannot be
+ * cancelled from here, one whose road takes no signal: since Qwen2API-0d3 the
+ * worker client's whole-answer calls do take one (`callWhileClientStays`
+ * below) and have no need of this. The call goes on where it cannot be
+ * stopped, and its answer is still worth something — `keep` is given it as it
+ * comes.
  * @param {() => Promise<*>} start - The call
  * @param {AbortSignal|null} signal
  * @param {(value: *) => void} [keep] - What an answer that comes late is still good for
@@ -314,6 +315,38 @@ const awaitWhileClientStays = async (start, signal, keep = null) => {
   }
 }
 
+/**
+ * `call(signal)`, for as long as the client stays (Qwen2API-0d3): the send's
+ * signal is made for the one call, and parted from the client after it,
+ * however it ended. For a call that takes a signal — the worker client's
+ * whole-answer calls (browser-egress.js#egressJson: the STS token, the parse
+ * of a file, a chat's detail, a task's status): a client that goes away while
+ * the call is out cancels it there and then, where until then it was waited
+ * out to the worker's answer, and the call comes back as the calls of the
+ * egress do, in ClientGoneError.
+ *
+ * What the call does with the signal is the call's; this asks the client once
+ * more when it has answered. A client already gone ends here, the call not
+ * made; one that went away while the call was out gets none of its answer —
+ * nothing follows a call for a client that is gone, whatever the call returned.
+ * @param {object|null} client - What watchClient(req) returns; a call without
+ *   one gets a signal nothing aborts
+ * @param {(signal: AbortSignal) => Promise<*>} call
+ * @returns {Promise<*>}
+ * @throws {ClientGoneError} the client was gone already, or went away while the call was out
+ */
+const callWhileClientStays = async (client, call) => {
+  assertClientStays(client)
+  const send = signalForTheSend(client)
+  try {
+    const answer = await call(send.signal)
+    assertClientStays(client)
+    return answer
+  } finally {
+    send.release()
+  }
+}
+
 module.exports = {
     ClientGoneError,
     isClientGone,
@@ -322,5 +355,6 @@ module.exports = {
     assertClientStays,
     sleepWhileClientStays,
     signalForTheSend,
-    awaitWhileClientStays
+    awaitWhileClientStays,
+    callWhileClientStays
 }

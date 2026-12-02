@@ -15,7 +15,7 @@ const {
     assertChatChallengeBreakerClosed, bindChatChallengeContext, chatChallengeFrom,
     isWafChallengeError, noteChatChallengeAnswer, releaseChatProbe, ChatCreationError, isTransportInterruption
 } = require('../utils/upstream-error.js')
-const { ClientGoneError, isClientGone, watchClient, assertClientStays, sleepWhileClientStays } = require('../utils/client-gone.js')
+const { ClientGoneError, isClientGone, watchClient, assertClientStays, sleepWhileClientStays, callWhileClientStays } = require('../utils/client-gone.js')
 
 const DATA_URI_REGEX = /^data:(.+);base64,(.*)$/i
 const HTTP_URL_REGEX = /^https?:\/\//i
@@ -1165,18 +1165,21 @@ const readImageUpstreamResult = async (responseStream, client = null) => {
  * @param {string} chatID - 对话 ID
  * @param {string} token - 访问令牌（直接路径用）
  * @param {Object} account - 账户对象：egress 模式下调用从它的页面发出（直接路径不用它，账号按 token 查）
+ * @param {AbortSignal|null} [signal] - Since Qwen2API-0d3: the client's leaving as a signal (made per call by utils/client-gone.js#callWhileClientStays).
+ *   A client that goes away while the call is out cancels the call to the worker at once, and the call ends in ClientGoneError
  * @returns {Promise<object|null>} 聊天详情
  * @throws {ChatCreationError} egress 模式：signin-worker 没能承载调用；或 qwen.ai 拒绝了会话 /
  *   返回了 WAF challenge 页面，而恢复无济于事——拒绝重复了一次，或恢复被节流、无从进行
  *   （Qwen2API-03v）。qwen.ai 自己的其它回答（含非 2xx）照旧读作 null。直接路径照旧把任何失败读作 null
+ * @throws {ClientGoneError} the client went away while the call was out (Qwen2API-0d3)
  */
-const getChatDetail = async (chatID, token, account) => {
+const getChatDetail = async (chatID, token, account, signal = null) => {
     try {
         const chatBaseUrl = getChatBaseUrl()
         // From the account's page, on the page's own session (Qwen2API-03v): the
         // app's token is no Bearer qwen.ai takes, and plain Node TLS is not let through.
         if (browserEgress.enabled()) {
-            const response = await browserEgress.egressJson({ account, url: `${chatBaseUrl}/api/v2/chats/${chatID}` })
+            const response = await browserEgress.egressJson({ account, url: `${chatBaseUrl}/api/v2/chats/${chatID}`, signal })
             return response.data || null
         }
         // 通过 token 反查 account 解析账号级代理（找不到则回退到全局 PROXY_URL）
@@ -1202,6 +1205,8 @@ const getChatDetail = async (chatID, token, account) => {
         const responseData = await axios.get(`${chatBaseUrl}/api/v2/chats/${chatID}`, requestConfig)
         return responseData.data || null
     } catch (error) {
+        // The client went away while the call was out (Qwen2API-0d3): no failure of the lookup, and nothing is said of it.
+        if (isClientGone(error)) throw error
         logger.error(`获取聊天详情失败 (${chatID})`, 'CHAT', '', buildAxiosErrorLog(error))
         // What qwen.ai answered is what it answered, and the caller polls on as
         // it always did. What the egress could not get answered — the session
@@ -1338,11 +1343,14 @@ const resolveImageResultContentUrl = async (responseData, chatID, token, account
         logger.info(`图片上游未直接返回链接，尝试从聊天详情补取，chat_id=${chatID} responseIDs=${JSON.stringify(responseIDs)}`, 'CHAT')
 
         const silence = pollSilence()
+        // Since Qwen2API-0d3: the client's going ends the lookup that is out at once too — the call to the worker is cancelled for it
+        // (getChatDetail takes a signal, utils/client-gone.js#callWhileClientStays), and comes back as ClientGoneError, not as a poll
+        // qwen.ai let go by. Until then it was waited out to the worker's answer, for a client that was gone.
         for (let attempt = 1; attempt <= 5; attempt++) {
             assertClientStays(client)
             let chatDetail
             try {
-                chatDetail = await getChatDetail(chatID, token, account)
+                chatDetail = await callWhileClientStays(client, signal => getChatDetail(chatID, token, account, signal))
             } catch (error) {
                 // qwen.ai let this lookup go by: the pause, and the next lookup, as after "not ready yet".
                 if (!silence.skipped(error)) throw error
@@ -1401,6 +1409,9 @@ const resolveVideoResultContentUrl = async (responseStream, token, chatID, accou
     // a count per loop would be lost: from one task candidate to the next,
     // when the first has been polled out to its sixtieth "not done".
     const silence = pollSilence()
+    // Since Qwen2API-0d3: the client's going ends the call that is out at once too — a lookup in the chat, a poll of the task: the call to
+    // the worker is cancelled for it (getChatDetail, getVideoTaskStatus take a signal, utils/client-gone.js#callWhileClientStays), and comes
+    // back as ClientGoneError, not as a poll qwen.ai let go by. Until then it was waited out to the worker's answer, for a client that was gone.
 
     if (!resolvedContentUrl && resolvedTaskCandidates.length === 0 && chatID) {
         logger.info(`视频上游未直接返回任务信息，尝试从聊天详情补取，chat_id=${chatID} responseIDs=${JSON.stringify(responseIDs)}`, 'CHAT')
@@ -1409,7 +1420,7 @@ const resolveVideoResultContentUrl = async (responseStream, token, chatID, accou
             assertClientStays(client)
             let chatDetail
             try {
-                chatDetail = await getChatDetail(chatID, token, account)
+                chatDetail = await callWhileClientStays(client, signal => getChatDetail(chatID, token, account, signal))
             } catch (error) {
                 // qwen.ai let this lookup go by: the pause, and the next lookup, as after "nothing there yet".
                 if (!silence.skipped(error)) throw error
@@ -1460,7 +1471,7 @@ const resolveVideoResultContentUrl = async (responseStream, token, chatID, accou
             assertClientStays(client)
             let content
             try {
-                content = await getVideoTaskStatus(taskCandidate, token, account)
+                content = await callWhileClientStays(client, signal => getVideoTaskStatus(taskCandidate, token, account, signal))
             } catch (error) {
                 // One poll qwen.ai let go by is one of the task's sixty, as its "not done" is.
                 if (!silence.skipped(error)) throw error
@@ -1536,9 +1547,10 @@ const generateImageVideoResult = async (payload, client = null, requestAccount =
             throw imageChallengeError(challenge)
         }
 
-        // A client that is gone already is not made a chat for.
+        // A client that is gone already is not made a chat for. One that goes away while the chat is being made ends the call at
+        // once (Qwen2API-0d3): the chats/new out on the page is cancelled on its way to the worker, as a direct one is on axios.
         assertClientStays(client)
-        const chatID = await generateChatID(token, model, account, chat_type)
+        const chatID = await callWhileClientStays(client, signal => generateChatID(token, model, account, chat_type, { signal }))
 
         if (!chatID) {
             throw new Error('生成 chat_id 失败')
@@ -2111,15 +2123,16 @@ const handleOpenAIVideoGeneration = async (req, res) => {
  * @throws {ChatCreationError} egress 模式：signin-worker 没能承载调用；或 qwen.ai 拒绝了会话 /
  *   返回了 WAF challenge 页面，而恢复无济于事——拒绝重复了一次，或恢复被节流、无从进行
  *   （Qwen2API-03v）。qwen.ai 自己的其它回答（含非 2xx）照旧读作 null。直接路径照旧把任何失败读作 null
+ * @throws {ClientGoneError} the client went away while the call was out (Qwen2API-0d3)
  */
-const getVideoTaskStatus = async (videoTaskID, token, account) => {
+const getVideoTaskStatus = async (videoTaskID, token, account, signal = null) => {
     try {
         const chatBaseUrl = getChatBaseUrl()
         // From the account's page, on the page's own session (Qwen2API-03v).
         let data
         if (browserEgress.enabled()) {
             const response = await browserEgress.egressJson({
-                account, url: `${chatBaseUrl}/api/v1/tasks/status/${videoTaskID}`
+                account, url: `${chatBaseUrl}/api/v1/tasks/status/${videoTaskID}`, signal
             })
             data = response.data
         } else {
@@ -2154,6 +2167,8 @@ const getVideoTaskStatus = async (videoTaskID, token, account) => {
         logger.info(`获取视频任务 ${videoTaskID} 状态: ${data?.task_status}`, 'CHAT')
         return null
     } catch (error) {
+        // The client went away while the poll was out (Qwen2API-0d3): no failure of the poll, and nothing is said of it.
+        if (isClientGone(error)) throw error
         logger.error(`查询视频任务状态失败 (${videoTaskID})`, 'CHAT', '', buildAxiosErrorLog(error))
         // As in getChatDetail: null is "the task is not done", and only qwen.ai
         // can say that. A call the egress could not get answered would be

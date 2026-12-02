@@ -687,6 +687,32 @@ const externalizeOversizedAgentContext = async (
 }
 
 /**
+ * Since Qwen2API-h4n (2026-12-02): what a request is answered when every account with a valid token is out of its
+ * model — the 429 of the quota with the wait of the soonest mark —, or null where the quota is not what leaves no
+ * account. It was sendChatRequest's own branch, and is a function of its own for one more caller: the upload switch
+ * of a request bound to the account of its upload (utils/upload-switch.js) takes the next account itself, before
+ * any send, and says the same refusal when there is none.
+ * @param {string|null} model - The upstream model of the request (upstreamModelOf)
+ * @returns {object|null} As sendChatRequest answers a refusal; null when the quota keeps no account from the request
+ */
+const quotaRefusalFor = (model) => {
+    // Since Qwen2API-0mj (2026-11-30): every account with a valid token is out of the request's model
+    // (account-rotator.js#quotaWaitMs) — the day's limit, met on each of them. The client gets the 429 of
+    // the quota with the wait, as it does when the limit is met in the answer: not a 503 without a wait,
+    // which an agent client retries at once against the same wall, once per account.
+    const quotaWaitMs = accountManager.quotaWaitMsFor(model)
+    if (quotaWaitMs === null) return null
+    const retryAfter = Math.max(1, Math.ceil(quotaWaitMs / 1000))
+    logger.warn(`模型 ${model || '*'} 的额度在所有可用账户上已用尽，最早 ${retryAfter} 秒后恢复`, 'REQUEST')
+    return {
+        status: false,
+        response: null,
+        message: `Today's limit of ${model || 'the model'} is reached on every account; ask again after Retry-After, or switch to another model`,
+        failure: { rateLimited: true, overloaded: false, status: 429, retryAfter }
+    }
+}
+
+/**
  * 发送聊天请求
  * @param {Object} body - 请求体
  * @param {Object} [options] - Cuenta y continuidad de la solicitud
@@ -708,21 +734,8 @@ const sendChatRequest = async (body, options = {}) => {
     const currentToken = currentAccount ? currentAccount.token : null
 
     if (!currentToken) {
-        // Since Qwen2API-0mj (2026-11-30): every account with a valid token is out of the request's model
-        // (account-rotator.js#quotaWaitMs) — the day's limit, met on each of them. The client gets the 429 of
-        // the quota with the wait, as it does when the limit is met in the answer: not a 503 without a wait,
-        // which an agent client retries at once against the same wall, once per account.
-        const quotaWaitMs = accountManager.quotaWaitMsFor(model)
-        if (quotaWaitMs !== null) {
-            const retryAfter = Math.max(1, Math.ceil(quotaWaitMs / 1000))
-            logger.warn(`模型 ${model || '*'} 的额度在所有可用账户上已用尽，最早 ${retryAfter} 秒后恢复`, 'REQUEST')
-            return {
-                status: false,
-                response: null,
-                message: `Today's limit of ${model || 'the model'} is reached on every account; ask again after Retry-After, or switch to another model`,
-                failure: { rateLimited: true, overloaded: false, status: 429, retryAfter }
-            }
-        }
+        const refusal = quotaRefusalFor(model)
+        if (refusal) return refusal
         // 把具体原因（data.json 损坏 / 尚未初始化 / 没有账户）透传给客户端，
         // 否则调用方只能看到笼统的「Request failed」，排查要靠翻服务端日志
         const reason = accountManager.getUnavailableReason() || '无法获取有效的访问令牌'
@@ -740,7 +753,9 @@ const sendChatRequest = async (body, options = {}) => {
     const breakerContext = assertChatChallengeBreakerClosed(currentAccount)
     // Since Qwen2API-056 (2026-12-01): the send's signal — the client's leaving, for the two calls the send makes while nobody reads their
     // answer yet: chats/new, and completions up to its head (utils/client-gone.js#signalForTheSend). A client that goes away meanwhile ends
-    // the send at once, with ClientGoneError, and the call where its road can cancel it; before, the call went on to qwen.ai's answer — on
+    // the send at once, with ClientGoneError, and the call where its road can cancel it — which, since Qwen2API-0d3, is the
+    // worker's whole-answer road too (browser-egress.js#postChat: the request to the worker is cancelled, not waited out); before, the
+    // call went on to qwen.ai's answer — on
     // prod a page stayed busy for 120–170 s after its client was gone. The send over, the answer is the reader's, which closes it for the
     // client as it always did (consumeWhileClientStays): the signal is parted from the client then.
     const send = signalForTheSend(options.client || null)
@@ -1039,8 +1054,10 @@ const postChatRequest = async (body, options, currentAccount, currentToken, brea
  * @param {string} model
  * @param {Object} [account] - 当前账户对象（用于解析账号级代理）
  * @param {Object} [options]
- * @param {AbortSignal|null} [options.signal] - Since Qwen2API-056: the send's signal (sendChatRequest). The client going away while
- *   the call is out cancels it — on axios by the signal, on the egress by ending the wait (browser-egress.js#postChat) —, and
+ * @param {AbortSignal|null} [options.signal] - Since Qwen2API-056: the send's signal (sendChatRequest; since Qwen2API-0d3 the image and
+ *   video generation makes one of its client's watch for the chats/new it asks directly, utils/client-gone.js#callWhileClientStays). The
+ *   client going away while the call is out cancels it — on axios by the signal, on the egress by the signal too since Qwen2API-0d3
+ *   (browser-egress.js#postChat closes the request to the worker; until then it ended the wait alone) —, and
  *   the call ends in ClientGoneError, whatever the transport says of it: nothing failed, and nobody is left to answer.
  * @returns {Promise<string>} Chat ID; failures throw a sanitized ChatCreationError
  */
@@ -1137,6 +1154,7 @@ module.exports = {
     sendChatRequest,
     generateChatID,
     refusedSessionAccount,
+    quotaRefusalFor,
     buildAgentContextLivePrompt,
     compactAgentContextFallback,
     externalizeOversizedAgentContext,

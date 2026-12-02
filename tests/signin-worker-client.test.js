@@ -2,6 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
 const axios = require('axios')
+const { getEventListeners } = require('node:events')
 
 // A loopback fake signin-worker exercises the client's HTTP contract: request
 // shape, auth header, response parsing and error-code mapping. The client
@@ -175,19 +176,29 @@ test('a worker call waits in the worker’s login line: the budget is SIGNIN_WOR
   }
 })
 
-test('signin worker client carries egress calls and the forced renewal (Qwen2API-3ue.2)', async t => {
+test('signin worker client carries egress calls and the forced renewal (Qwen2API-3ue.2)', { timeout: 15000 }, async t => {
   const requests = []
   let scripted = { status: 200, body: {} }
+  let behavior = 'answer'
+  let hungUp
   const server = http.createServer((req, res) => {
     let raw = ''
     req.on('data', chunk => { raw += chunk })
     req.on('end', () => {
       requests.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(raw) })
+      // The worker's side of the app hanging up on a call it has not answered (Qwen2API-0d3), with whether the answer had ended.
+      res.on('close', () => hungUp?.(res.writableEnded))
+      if (behavior === 'mute') return // took the call, says nothing until qwen.ai does
       reply(res, scripted.status, scripted.body)
     })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => server.close(resolve)))
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.() }))
+  // Resolves once the worker saw its app close the connection.
+  const closed = () => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the app never closed the call')), 3000)
+    hungUp = ended => { clearTimeout(timer); resolve(ended) }
+  })
 
   const restore = freshClient({
     API_KEY: 'offline',
@@ -269,6 +280,41 @@ test('signin worker client carries egress calls and the forced renewal (Qwen2API
     axios.post = async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) }
     await assert.rejects(client.egress(email, null, { url: '/api/v2/chats/new' }),
       { code: 'signin_transport_error', status: 502, message: 'Signin worker unreachable.' })
+
+    // Since Qwen2API-0d3 (2026-12-02): the app's own signal ends a whole-answer call the way it ends a streamed one since
+    // Qwen2API-3bo — while the worker has answered nothing, the request is cancelled and the connection goes at once, and the call is
+    // rejected as cancelled, not as unreachable: the app ended it itself. The worker's side of a whole-answer call is not this
+    // module's: it does not watch the connection, and its fetch in the page goes on.
+    axios.post = async (url, payload, requestConfig) => { config = requestConfig; return realPost(url, payload, requestConfig) }
+    const request = { url: '/api/v2/chats/new', headers: { 'content-type': 'application/json' }, body: '{"chatId":""}', timeoutMs: 5000 }
+    behavior = 'mute'
+    const taken = requests.length
+    const leaving = closed()
+    const caller = new AbortController()
+    const left = client.egress(email, null, request, { signal: caller.signal })
+    await new Promise(resolve => {
+      const poll = setInterval(() => { if (requests.length > taken) { clearInterval(poll); resolve() } }, 5)
+    })
+    caller.abort()
+    await assert.rejects(left, { code: 'signin_transport_error', status: 502, message: 'Signin worker call cancelled.', cancelled: true })
+    assert.equal(await leaving, false, 'the connection went before the answer: the request was cancelled, not waited out')
+    // A signal that ended before the call: the worker is not asked at all.
+    const before = requests.length
+    await assert.rejects(client.egress(email, null, request, { signal: AbortSignal.abort() }),
+      { code: 'signin_transport_error', status: 502, message: 'Signin worker call cancelled.', cancelled: true })
+    assert.equal(requests.length, before)
+    // A signal that ends after the answer changes nothing: the answer is the caller's as it was.
+    behavior = 'answer'
+    scripted = { status: 200, body: {
+      status: 200, headers: { 'content-type': 'application/json' }, body: '{"success":true}',
+      url: 'https://chat.qwen.ai/api/v2/chats/new', redirected: false, cookies
+    } }
+    const late = new AbortController()
+    assert.deepEqual(await client.egress(email, null, request, { signal: late.signal }), scripted.body)
+    // And the call leaves nothing on the signal: its listener came off with it, ended either way (a signal that lives through a
+    // request's polls collects none).
+    assert.equal(getEventListeners(late.signal, 'abort').length, 0, 'nothing of the call is left listening on a live signal')
+    late.abort()
   } finally {
     restore()
   }
