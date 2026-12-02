@@ -115,6 +115,19 @@
  * notice's switch is. What becomes of the
  * account is the session recovery's and the rotator's (v2-session-persistence.js#escalateToRelogin): after two
  * sign-ins in a row whose session was refused it is put out of rotation for half an hour.
+ *
+ * A request bound to the account of its upload gets its re-ask for the notice too, once (Qwen2API-h4n, 2026-12-02).
+ * Its pictures are on that account's store, so no other can serve it as it is — until 01.12 such a request was
+ * answered with the notice's 429 to wait an hour for, with other accounts free for the model. Now the same pictures
+ * are uploaded again on the next account that has no mark for the model (utils/upload-switch.js), and the request
+ * is made there. The controller does the uploading (`rehome`, run below) and says with it that the request is on
+ * another account now; the retry only asks whether it may — the bytes are kept (`reuploadable`), the whole retry's
+ * budget is unspent, the request is young enough, the client is there and told nothing — and counts it: this switch
+ * IS the request's ONE re-ask, the budget the whole retry goes by, as the notice's switch was under Qwen2API-0mj.
+ * There is no third request: a death after the switch gets no retry, and the notice after a death's gets no switch.
+ * On the second account the notice is the 429 it is. The two handlers that switch inside their own stream and turn
+ * make this switch themselves, on the same `takeUploadSwitch` — a stream of /v1/messages has its message_start out
+ * by then, and the agent runtime's turn goes on in the client's stream — and upload through the same `rehome`.
  */
 
 const { logger } = require('./logger')
@@ -122,6 +135,7 @@ const { isRetryableNetworkError, refusedSessionAccount } = require('./request.js
 const {
   ChatCreationError, UpstreamResponseError, isContextAttachmentError, DailyLimitNoticeError
 } = require('./upstream-error.js')
+const { isClientGone } = require('./client-gone')
 const { COMPLETIONS_TIMEOUT_MS } = require('./browser-egress.js')
 
 // How old a request may be and still get its whole retry: half of what qwen.ai may take to
@@ -150,6 +164,9 @@ const CHATS_NEW_TIMED_OUT = 'chats_new_timeout'
 // How they name the retry made for the daily-limit notice (Qwen2API-0mj): the same two lines, with
 // this reason — the counter of the logs reads it as it reads the others.
 const DAILY_LIMIT = 'daily_limit_notice'
+// How they name the request's one re-ask with its pictures uploaded again on another account (Qwen2API-h4n): the
+// same two lines, with this reason. The upload's own line is next to them (utils/upload-switch.js).
+const DAILY_LIMIT_REUPLOAD = 'daily_limit_reupload'
 
 // How many times, at the very most, one request is asked again for the daily-limit notice (Qwen2API-jy9). The
 // switches end by themselves while the marks take — an account that gave the notice is out of the model's
@@ -274,11 +291,17 @@ const CLIENT_LEFT = Symbol('client left')
  *   answer is not written until it is whole.
  * @param {() => boolean} [request.pinned] - Whether the request can be served by the account it began
  *   on and no other (its pictures were uploaded from that account's page). Such a request is not
- *   asked again for the daily-limit notice, nor for a session qwen.ai refused (Qwen2API-27f); the
- *   whole retry is not touched by it (Qwen2API-0mj).
- * @returns {{run: Function, wants: Function, takeNoticeSwitch: Function, refusedSessions: Function}}
+ *   asked again for a session qwen.ai refused (Qwen2API-27f); the whole retry is not touched by it
+ *   (Qwen2API-0mj). For the daily-limit notice it is asked again once, its pictures uploaded again on
+ *   another account (Qwen2API-h4n) — while `reuploadable` says their bytes are kept; without that it is
+ *   not asked again, as it was under Qwen2API-0mj.
+ * @param {() => boolean} [request.reuploadable] - Since Qwen2API-h4n (2026-12-02): whether the pictures the
+ *   request uploaded on its account are kept with their bytes, ready to be uploaded again on another
+ *   (utils/upload-switch.js). Asked of a request bound to one account alone: with the bytes there its notice
+ *   gets the request's one upload switch, without them nothing changes
+ * @returns {{run: Function, wants: Function, takeNoticeSwitch: Function, refusedSessions: Function, takeUploadSwitch: Function}}
  */
-const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null, pinned = null } = {}) => {
+const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null, pinned = null, reuploadable = null } = {}) => {
     const startedAt = clock()
     const gone = () => client?.gone() === true
     // The ceiling of the notice's switches for this request, as it stands when the request begins
@@ -318,13 +341,38 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
     }
 
     /**
+     * Whether the request gets its one re-ask with its pictures uploaded again on another account (Qwen2API-h4n):
+     * a request bound to the account of its upload whose bytes are kept, while the whole retry's budget is unspent
+     * — this switch is that ONE re-ask, with the retry of a death: no third request — and while the request is as
+     * young as the whole retry asks. Whether the client is gone and whether it was told something is not asked
+     * here, as nowhere in this file: the road that makes the switch reads them first.
+     * @returns {boolean}
+     */
+    const uploadSwitchLeft = () => reuploadable?.() === true && !spent &&
+        clock() - startedAt < WHOLE_ANSWER_RETRY_BUDGET_MS
+
+    /**
+     * `uploadSwitchLeft`, and the switch taken when there is one: asked by the two handlers that switch inside
+     * their own stream and turn, and by `run` on the ordinary road, each where it makes the switch — before the
+     * pictures are uploaded again, so that a death after that gets no retry of the whole answer's, whatever becomes
+     * of the upload. Taken once a request; what it answers is what the caller goes by, read once.
+     * @returns {boolean}
+     */
+    const takeUploadSwitch = () => {
+        if (!uploadSwitchLeft()) return false
+        spent = true
+        return true
+    }
+
+    /**
      * Whether the daily-limit notice gets this request asked again: on the whole retry's own conditions
-     * — the request still young enough, under the ceiling of switches, the client told nothing — and on
-     * one more, that the request is not bound to one account. Whether the client is gone is not asked here:
+     * — the request still young enough, the client told nothing —, and then by what the request is: one bound
+     * to the account of its upload asks `uploadSwitchLeft` (Qwen2API-h4n), under the ceiling of no switches but
+     * its one; any other asks `noticeSwitchLeft` (Qwen2API-jy9). Whether the client is gone is not asked here:
      * `wants` and `run` read it first, as they do for a death.
      * @returns {boolean}
      */
-    const wantsNotice = () => spoken?.() !== true && pinned?.() !== true && noticeSwitchLeft()
+    const wantsNotice = () => spoken?.() !== true && (pinned?.() === true ? uploadSwitchLeft() : noticeSwitchLeft())
 
     /**
      * Whether the request has a switch more for a session qwen.ai refused (Qwen2API-27f): under the ceiling, and
@@ -372,6 +420,15 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
             : !spent && judge({ broke: error }) !== null,
 
         /**
+         * Whether the request has its one re-ask with its pictures uploaded again on another account, and the
+         * switch taken if it has (Qwen2API-h4n): asked by the handlers that switch inside their own stream or
+         * turn, and by `run` on the ordinary road, each where it makes the switch and before anything is
+         * uploaded. A request not bound to an account, or one whose bytes are not kept, has none.
+         * @returns {boolean}
+         */
+        takeUploadSwitch: takeUploadSwitch,
+
+        /**
          * Whether the request has one switch more for the daily-limit notice, and the switch taken if it
          * has (Qwen2API-jy9): under DAILY_LIMIT_SWITCHES_MAX, and while the request is younger than the
          * whole retry's budget — counted from the controller's start, as that is. Asked by the handlers that
@@ -407,10 +464,16 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
          *   client with it — whole, or streamed as it comes to its end; resolves with true once it was
          *   delivered. Whatever else it resolves with is a failure it answered itself.
          * @param {(refusal: object) => Promise<void>|void} handlers.refused - Answers a request sendChatRequest refused
+         * @param {(notice: DailyLimitNoticeError) => Promise<object|null>} [handlers.rehome] - Since Qwen2API-h4n
+         *   (2026-12-02): uploads the pictures of a request bound to the account of its upload again on another
+         *   account (utils/upload-switch.js), and makes that the account of the next send — the same send, asked
+         *   after it. An object: done. Null: nothing was done — no bytes kept, no account left, the upload failed —,
+         *   and the notice goes back as it came, for the controller to answer as it always did. A client that went
+         *   away while the upload was out is thrown as it is.
          * @returns {Promise<boolean>} Whether the client got its answer. What is not retried here is thrown back,
          *   or given to `refused`, for the controller to answer as it always did.
          */
-        run: async ({ send, answer, refused }) => {
+        run: async ({ send, answer, refused, rehome = null }) => {
             // The reason of the retry under way; null while this is the first attempt.
             let reason = null
             // The refusal a switch for a refused session is made for (Qwen2API-27f), while that switch has not started
@@ -461,9 +524,32 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
                 // whole retry: a death of a switch of the notice's still gets the request's one retry.
                 if (failure.broke instanceof DailyLimitNoticeError) {
                     if (gone()) return false
+                    // The stream has said something to its client: what went out is not taken back, bound or not.
+                    if (spoken?.() === true) throw failure.broke
+                    // Since Qwen2API-h4n (2026-12-02): a request bound to the account of its upload — once, with its
+                    // pictures uploaded again on the next account for the model, and the request made there. The
+                    // switch is taken before anything is uploaded (takeUploadSwitch): it is the request's ONE re-ask,
+                    // and a death after it gets no retry, whatever became of the upload. Not done — no bytes kept, no
+                    // account, the upload failed — the notice goes back as it came, as it did before.
+                    if (pinned?.() === true) {
+                        if (typeof rehome !== 'function' || !takeUploadSwitch()) throw failure.broke
+                        let rehomed = null
+                        try {
+                            rehomed = await rehome(failure.broke)
+                        } catch (error) {
+                            // The client's leaving is the client's. Anything else is no failure of qwen's nor of the
+                            // account's: said here, and the notice is answered as it was — never worse for the new road.
+                            if (isClientGone(error)) throw error
+                            logger.error('附件重新上传出错 (daily_limit_reupload)', 'UPLOAD', '', error)
+                        }
+                        if (!rehomed) throw failure.broke
+                        reason = DAILY_LIMIT_REUPLOAD
+                        logger.warn(`${begunLine} (原因: ${reason})`, 'REQUEST')
+                        continue
+                    }
                     // The switch is asked of takeNoticeSwitch, and taken, in one: its answer is what the request
                     // goes by — the clock is read once, and a switch is never made that was not counted.
-                    if (spoken?.() === true || pinned?.() === true || !takeNoticeSwitch()) throw failure.broke
+                    if (!takeNoticeSwitch()) throw failure.broke
                     reason = DAILY_LIMIT
                     logger.warn(`${begunLine} (原因: ${reason})`, 'REQUEST')
                     continue
@@ -532,5 +618,6 @@ module.exports = {
     WHOLE_ANSWER_RETRY_BUDGET_MS,
     CHATS_NEW_TIMEOUT_PAUSE_MS,
     DAILY_LIMIT_SWITCHES_MAX,
-    SESSION_REFUSED_SWITCHES_MAX
+    SESSION_REFUSED_SWITCHES_MAX,
+    DAILY_LIMIT_REUPLOAD
 }

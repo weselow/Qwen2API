@@ -235,13 +235,18 @@ const processRequestBody = async (req, res, next) => {
     // request that uploads nothing. Since Qwen2API-0mj (2026-11-30) it is taken for the request's
     // model — the name the body sent upstream carries.
     const uploadAccount = oneAccountForRequest(body.model)
-    // Watched while the pictures of the request are uploaded: a client that goes away takes
-    // the upload with it, and nothing is asked of qwen.ai for it (Qwen2API-4l1). The
+    // Since Qwen2API-h4n (2026-12-02): what this request uploads on that account, each with its bytes. The middleware's
+    // own body takes the links in the client's place — the bytes are in no message from here on —, so they are kept
+    // here, for the controller to have the same pictures uploaded again on another account when the one that took
+    // them answers with the daily-limit notice (utils/upload-switch.js). Empty where nothing is uploaded.
+    const uploads = []
+    // Watched while the pictures of the request are uploaded: a client that goes away takes the
+    // upload with it, and nothing is asked of qwen.ai for it (Qwen2API-4l1). The
     // controller watches the same request again for the answer.
     const uploadClient = watchClient(req)
     let parsedMessages
     try {
-      parsedMessages = await parserMessages(preparedMessages, thinkingConfig, chatType, uploadAccount.get, uploadClient)
+      parsedMessages = await parserMessages(preparedMessages, thinkingConfig, chatType, uploadAccount.get, uploadClient, uploads)
     } finally {
       uploadClient.dispose()
     }
@@ -319,6 +324,10 @@ const processRequestBody = async (req, res, next) => {
     // The account the pictures were uploaded on, for the controller to make the chat on it
     // too (Qwen2API-fjk); null where nothing was uploaded.
     req.upload_account = uploadAccount.chosen()
+    // Since Qwen2API-h4n (2026-12-02): the same pictures with their bytes, for the controller to upload again on
+    // another account when this one answers with the daily-limit notice (utils/upload-switch.js). Held only while
+    // the request is: the controller lets them go when it is over.
+    req.uploads = uploads
 
     // 顶层 chat_type 供路由选择器使用 (selectChatCompletion)
     body.chat_type = chatType

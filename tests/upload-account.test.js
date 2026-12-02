@@ -538,13 +538,15 @@ describe('/v1/chat/completions: a picture, and the empty-output compensation', (
   }
 })
 
-// Since Qwen2API-q9r (2026-12-01): the agent's failover of a turn with tools — a quota frame, the daily-limit notice, a chat
-// challenge — makes the turn again on another account, and the runtime never asks whether the request is bound to the
-// account of its upload. It does not need to: the turn it would make again is built by createAccountReplayBody
+// Since Qwen2API-q9r (2026-12-01): the agent's failover of a turn with tools — a quota frame, a chat challenge — makes
+// the turn again on another account, and the runtime never asks whether the request is bound to the account of its
+// upload. It does not need to: the turn it would make again is built by createAccountReplayBody
 // (utils/agent-account-failover.js), which refuses a request with attachments of any kind — the pictures of this request
 // among them — since user media cannot be made again on another account's page (tests/agent-account-failover.test.js, "user
 // media prevents unsafe cross-account replay"). Held here as the request's whole road sees it: one send, the failure the
 // client's. A request that uploaded nothing is failed over as before — the control.
+// Since Qwen2API-h4n (2026-12-02) the daily-limit notice is the one exception: the pictures are uploaded again on the
+// next account, and the turn is made there, once — tests/upload-switch.test.js has the whole of it; here its outline.
 describe('/v1/chat/completions: a picture, and the agent’s failover in a turn with tools', () => {
   const frame = payload => `data: ${JSON.stringify(payload)}\n\n`
   const answerFrame = content => frame({ choices: [{ delta: { phase: 'answer', content, status: null }, finish_reason: null }] })
@@ -577,8 +579,6 @@ describe('/v1/chat/completions: a picture, and the agent’s failover in a turn 
   }
   for (const [what, first, answered] of [
     ['a quota frame', QUOTA, 429],
-    // The notice's first frame commits the stream: the status is gone with it, and the quota goes out as the stream's error.
-    ['the daily-limit notice', NOTICE, null],
     ['a chat challenge', CHALLENGE, 503]
   ]) {
     it(`${what}: not sent again — the request stays on the account of its upload, and the failure is the way out`, async () => {
@@ -592,15 +592,26 @@ describe('/v1/chat/completions: a picture, and the agent’s failover in a turn 
       assert.equal(sent.length, 1, 'no other account can serve a request with pictures')
       assert.equal(sent[0].options.currentAccount, FIRST)
       assert.doesNotMatch(res.output, /pong/)
-      if (answered) {
-        // The response was still free — nothing was committed —, and the client gets the failure's own status.
-        assert.equal(res.statusCode, answered, res.output)
-      } else {
-        assert.equal(res.statusCode, 200, res.output)
-        assert.match(res.output, /"code":"insufficient_quota"/)
-      }
+      // The response was still free — nothing was committed —, and the client gets the failure's own status.
+      assert.equal(res.statusCode, answered, res.output)
     })
   }
+
+  // Since Qwen2API-h4n (2026-12-02): the notice on the account of the upload is the exception — the picture is uploaded
+  // again on the next account, and the turn is made there, once. The stream's first frame committed the response with the
+  // notice, as before; the turn that replaces it goes on in the client's own stream, and the quota's frame never comes.
+  it('the daily-limit notice: the picture uploaded again on the other account, and the turn made there — no 429', async () => {
+    answering(NOTICE)
+    const { req, res } = await throughMiddleware({ ...withPicture(), stream: true, tools })
+
+    await handleChatCompletion(req, res)
+
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email, SECOND.email])
+    assert.equal(sent.length, 2)
+    assert.equal(sent[1].options.currentAccount, SECOND, 'the turn is made on the account of the upload again')
+    assert.match(res.output, /pong/)
+    assert.doesNotMatch(res.output, /"code":"insufficient_quota"/)
+  })
 
   it('a quota frame, without a stream: the same — one send, and the quota’s status', async () => {
     answering(QUOTA)

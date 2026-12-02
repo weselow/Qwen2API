@@ -149,6 +149,19 @@ const limitWholeOk = retryI.filter(x => /整体重试成功 \(原因: daily_limi
 console.log('daily limit: noticed ' + noticed.length + ' | every account out for the model: ' + allOut.length + ' | marked: a model ' + markedModel.length + ', an account ' + markedAccount.length +
   ' | asked again: in the Anthropic stream ' + limitStream.length + ' (delivered ' + limitStreamOk.length + '), in an agent\'s turn ' + limitAgent.length + ', the request\'s whole retry: begun ' + limitWhole.length + ' (a switch each), delivered ' + limitWholeOk.length + ')');
 console.log('  noticed at: ' + times(noticed) + ' | every account out at: ' + times(allOut) + ' | a model marked at: ' + times(markedModel) + ' | an account marked at: ' + times(markedAccount));
+// Since Qwen2API-h4n (2026-12-02): the daily limit on a request bound to the account of its upload — its pictures
+// uploaded again on the next account for the model, and the request asked once more there (utils/upload-switch.js).
+// The lines are the counter's (tools/egress-log-watch.js): the upload's own line (app.dailyLimitReupload.reuploaded),
+// the request's whole retry made for it (app.wholeAnswerRetry.daily_limit_reupload, with its delivery), and the three
+// ways it is not made, by why (app.dailyLimitReupload.notMade.<why>). Anchored at the end, as the daily limit's are.
+const reuploaded = A.filter(x => /附件重新上传 \(daily_limit_reupload\)：\d+ 个文件（\d+ 字节）上传到账户 \S+，请求改在该账户上进行$/.test(x.l));
+const reuploadFiles = reuploaded.reduce((sum, x) => sum + +(/：(\d+) 个文件/.exec(x.l) || [0, 0])[1], 0);
+const reuploadWhole = retryW.filter(x => /整体重试 \(原因: daily_limit_reupload\)$/.test(x.l));
+const reuploadWholeOk = retryI.filter(x => /整体重试成功 \(原因: daily_limit_reupload\)$/.test(x.l));
+const reuploadNotMade = why => A.filter(x => x.l.endsWith(`附件重新上传未进行 (daily_limit_reupload, 原因: ${why})`)).length;
+console.log('daily limit, pictures uploaded again on another account (Qwen2API-h4n): re-uploaded ' + reuploaded.length + ' (' + reuploadFiles + ' files) | the request\'s whole retry: begun ' + reuploadWhole.length + ', delivered ' + reuploadWholeOk.length +
+  ' | not made: nothing kept ' + reuploadNotMade('nothing_kept') + ', no account ' + reuploadNotMade('no_account') + ', upload failed ' + reuploadNotMade('upload_failed'));
+console.log('  re-uploaded at: ' + times(reuploaded) + ' | delivered at: ' + times(reuploadWholeOk));
 // Since Qwen2API-27f (2026-12-01): a session qwen.ai refuses whatever sign-ins get. The lines are the counter's
 // (tools/egress-log-watch.js): the rotator's mark — app.sessionRefused.cooldowns, once per account put out of rotation
 // for half an hour after two sign-ins in a row whose session was refused —; and the request's whole retry made for

@@ -832,17 +832,36 @@ const runOpenAIAgentTurn = async (initialResponse, options = {}) => {
       }
       const quotaFailure = isRateLimitError(error)
       const challengeFailure = isWafChallengeError(error)
-      const replayBody = (quotaFailure || challengeFailure) && !deliveredOutput
-        ? createAccountReplayBody(options.requestBody)
+      // Refused before any switch is taken: none is spent. Since Qwen2API-h4n (2026-12-02) this is asked in two
+      // steps — the upload switch of a request bound to the account of its upload uploads, and is made between them,
+      // only where nothing else refuses the switch.
+      if (!currentAccount?.email || !(error.accountFailureRecorded || challengeFailure) ||
+          (!notice && attemptNumber >= maxAttempts) || typeof requestSender !== 'function' ||
+          clientDisconnected() || (challengeFailure && challengeFailovers >= 1)) {
+        throw error
+      }
+      // Since Qwen2API-h4n (2026-12-02): a request bound to the account of its upload gets its ONE switch for the
+      // notice — its pictures uploaded again on the next account for the model, by the controller (options.rehomeUploads,
+      // utils/upload-switch.js), and the turn made again there, in the client's own stream. Taken of the request's retry,
+      // as the notice's switch is (wholeAnswerRetry.takeUploadSwitch): once a request, and the whole retry's budget with it.
+      // While no word of the answer reached the client, as every switch here is. Not done — the bytes not kept, no
+      // account left, the upload failed —: null, and the error is the client's, as it was before.
+      const rehomed = notice && options.accountPinned === true && !deliveredOutput &&
+          typeof options.rehomeUploads === 'function' && options.wholeAnswerRetry?.takeUploadSwitch?.() === true
+        ? await options.rehomeUploads(error)
         : null
+      const replayBody = rehomed
+        ? rehomed.body
+        : (quotaFailure || challengeFailure) && !deliveredOutput
+          ? createAccountReplayBody(options.requestBody)
+          : null
       // Since Qwen2API-q9r (2026-12-01): nor for a request bound to the account of its upload (options.accountPinned, the
       // controller's): its pictures went up from that account's page, and no other account can serve it (Qwen2API-fjk). The
-      // failure goes out as it is, as the switches of the Anthropic stream's do for such a request (Qwen2API-m2o). Said
-      // before any switch is taken: refused here, none is spent. Such a request's turn is refused by createAccountReplayBody
-      // anyway, for its attachments (utils/agent-account-failover.js); this says it of the request itself, whatever its body.
-      if (!replayBody || !currentAccount?.email || !(error.accountFailureRecorded || challengeFailure) ||
-          (!notice && attemptNumber >= maxAttempts) || typeof requestSender !== 'function' ||
-          clientDisconnected() || (challengeFailure && challengeFailovers >= 1) || options.accountPinned === true) {
+      // failure goes out as it is, as the switches of the Anthropic stream's do for such a request (Qwen2API-m2o). Such a
+      // request's turn is refused by createAccountReplayBody anyway, for its attachments (utils/agent-account-failover.js);
+      // this says it of the request itself, whatever its body. Since Qwen2API-h4n: with one exception — a request whose
+      // pictures were uploaded again on another account is served by it, and its turn is made there (rehomed above).
+      if (!replayBody || (!rehomed && options.accountPinned === true)) {
         throw error
       }
       // Since Qwen2API-0mj (2026-11-30): the notice gets the turn a switch to another account. Since Qwen2API-jy9:
@@ -851,8 +870,9 @@ const runOpenAIAgentTurn = async (initialResponse, options = {}) => {
       // none of that left, the notice on the account it switched to is the limit of that pair too, and goes
       // back as the 429 it is. The frame error's quota keeps its rule of the attempt budget; a round that was
       // the notice is no attempt of the model's, and is not held to it. The switch is taken here, where it is
-      // made: refused above for another reason, no switch is spent.
-      if (notice && !takeNoticeSwitch()) throw error
+      // made: refused above for another reason, no switch is spent. Since Qwen2API-h4n: not for the upload switch,
+      // which took its own above.
+      if (notice && !rehomed && !takeNoticeSwitch()) throw error
 
       // Since Qwen2API-0mj (2026-11-30): taken for the request's model — an account whose quota mark is
       // for another model is a healthy replacement for this request.
@@ -860,17 +880,25 @@ const runOpenAIAgentTurn = async (initialResponse, options = {}) => {
       // (utils/whole-answer-retry.js#refusedSessions). The rotator's choice is the least recently used account —
       // the one that refused a moment ago, once the whole retry switched the request away from it: taken back, it
       // would refuse again, and the client would get the 502 the retry had just spared it.
+      // Since Qwen2API-h4n (2026-12-02): the account of the pictures uploaded again is the replacement, taken by the
+      // controller for the model — passed over by nobody.
       const refusedSessions = options.wholeAnswerRetry?.refusedSessions?.() || []
-      const replacementAccount = require('./account.js').getAccount([...new Set([...attemptedAccounts, ...refusedSessions])], upstreamModelOf(replayBody))
-      if (!replacementAccount?.token || attemptedAccounts.has(replacementAccount.email) || refusedSessions.includes(replacementAccount.email)) {
-        // Since Qwen2API-jy9 (2026-11-30): nobody left to switch to. Every account out of the model is said with
-        // the wait of its soonest mark, as the request module says it when it refuses a request for want of an
-        // account (utils/upstream-error.js#withQuotaWait); with an account still unmarked — passed over for
-        // another reason —, the notice's error is the 429 it is.
-        const waitMs = require('./account.js').quotaWaitMsFor(upstreamModelOf(replayBody))
-        throw waitMs === null
-          ? error
-          : withQuotaWait(error, { rateLimited: true, retryAfter: Math.max(1, Math.ceil(waitMs / 1000)) })
+      let replacementAccount
+      if (rehomed) {
+        // The account of the pictures uploaded again: taken by the controller for the model, asked of nobody here.
+        replacementAccount = rehomed.account
+      } else {
+        replacementAccount = require('./account.js').getAccount([...new Set([...attemptedAccounts, ...refusedSessions])], upstreamModelOf(replayBody))
+        if (!replacementAccount?.token || attemptedAccounts.has(replacementAccount.email) || refusedSessions.includes(replacementAccount.email)) {
+          // Since Qwen2API-jy9 (2026-11-30): nobody left to switch to. Every account out of the model is said with
+          // the wait of its soonest mark, as the request module says it when it refuses a request for want of an
+          // account (utils/upstream-error.js#withQuotaWait); with an account still unmarked — passed over for
+          // another reason —, the notice's error is the 429 it is.
+          const waitMs = require('./account.js').quotaWaitMsFor(upstreamModelOf(replayBody))
+          throw waitMs === null
+            ? error
+            : withQuotaWait(error, { rateLimited: true, retryAfter: Math.max(1, Math.ceil(waitMs / 1000)) })
+        }
       }
       attemptedAccounts.add(replacementAccount.email)
       if (challengeFailure) challengeFailovers += 1

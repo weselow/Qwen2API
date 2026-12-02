@@ -736,6 +736,63 @@ test('a request switched more than once for the daily-limit notice is told from 
     assert.equal(report.counts.get('app.unclassified.INFO'), undefined)
 })
 
+test('the upload switch of the daily limit is counted — the pictures uploaded again, the request delivered by its whole retry, and the ways it is not made (Qwen2API-h4n)', () => {
+    // What the app logs when a request bound to the account of its upload meets the notice there (utils/upload-switch.js,
+    // src/utils/whole-answer-retry.js#run, and the switch of src/controllers/anthropic.js's stream): the pictures are
+    // uploaded again on the next account for the model — the upload's own line, with the files it took —, and the request
+    // is asked once more there. By the whole retry: a begun line by its reason, and a delivered line. Inside the Anthropic
+    // stream: the lines it always wrote. Not made: by why — the quota's, or the upload's own.
+    const report = watch.summarize([
+        appLine(1, 'WARN', 'UPSTREAM', '⚠️ Qwen 日限额通知 (daily_limit_notice)：账户 one@example.invalid 的模型 qwen3.8-max 今日额度已用尽，该模型暂停轮询 60 分钟'),
+        appLine(1, 'WARN', 'UPLOAD', '⚠️ 附件重新上传 (daily_limit_reupload)：2 个文件（183421 字节）上传到账户 two@example.invalid，请求改在该账户上进行'),
+        appLine(1, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: daily_limit_reupload)'),
+        appLine(1, 'INFO', 'REQUEST', '📝 非流式整体重试成功 (原因: daily_limit_reupload)'),
+        // The same switch inside a stream of /v1/messages: the stream's own lines, and the upload's.
+        appLine(2, 'WARN', 'UPLOAD', '⚠️ 附件重新上传 (daily_limit_reupload)：1 个文件（451 字节）上传到账户 three@example.invalid，请求改在该账户上进行'),
+        appLine(2, 'WARN', 'ANTHROPIC', '⚠️ Anthropic 流式日限额静默重试 (daily_limit_retry)：换一个该模型可用的账户重发本轮'),
+        appLine(2, 'INFO', 'ANTHROPIC', '📝 Anthropic 流式日限额静默重试成功 (daily_limit_retry_ok)：另一账户答复了本轮，客户端未见限额通知'),
+        // Not made, no account left for the model: the quota's doing, said as every account out is.
+        appLine(3, 'WARN', 'UPLOAD', '⚠️ 附件重新上传未进行 (daily_limit_reupload, 原因: no_account)'),
+        appLine(3, 'WARN', 'REQUEST', '⚠️ 模型 qwen3.8-max 的额度在所有可用账户上已用尽，最早 3599 秒后恢复'),
+        // Not made, the upload failed: its own error lines say it.
+        appLine(4, 'WARN', 'UPLOAD', '⚠️ 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)')
+    ])
+    assert.equal(report.counts.get('app.dailyLimitNotice'), 1)
+    assert.equal(report.counts.get('app.dailyLimitReupload.reuploaded'), 2)
+    assert.equal(report.counts.get('app.dailyLimitReupload.files'), 3)
+    assert.equal(report.counts.get('app.wholeAnswerRetry'), 1)
+    assert.equal(report.counts.get('app.wholeAnswerRetry.daily_limit_reupload'), 1, 'the begun line, by its reason')
+    assert.equal(report.counts.get('app.wholeAnswerRetry.delivered'), 1)
+    assert.equal(report.counts.get('app.dailyLimitReupload.delivered'), 1)
+    assert.equal(report.counts.get('app.dailyLimitRetry.delivered'), undefined, 'not the notice\'s switches: another count')
+    assert.equal(report.counts.get('app.dailyLimitRetry.stream'), 1)
+    assert.equal(report.counts.get('app.dailyLimitRetry.stream.delivered'), 1)
+    assert.equal(report.counts.get('app.dailyLimitReupload.notMade'), 2)
+    assert.equal(report.counts.get('app.dailyLimitReupload.notMade.no_account'), 1)
+    assert.equal(report.counts.get('app.dailyLimitReupload.notMade.upload_failed'), 1)
+    assert.equal(report.counts.get('app.dailyLimitExhausted'), 1)
+    assert.equal(report.counts.get('app.unclassified.WARN'), undefined)
+    assert.equal(report.counts.get('app.unclassified.INFO'), undefined)
+    assert.equal(report.unknown.size, 0)
+    assert.doesNotMatch(JSON.stringify([...report.unknown.keys()]), /example\.invalid/)
+    // The limit is qwen's and the upload's: no complaint of these lines' own.
+    assert.deepEqual(watch.complaints(report), [])
+
+    // What is looked at: a request bound to an account with no pictures kept — not a way of the app's own —, and a
+    // switch that fell under the application (the error is on the lines after, which the listing shows as its own).
+    const looked = watch.summarize([
+        appLine(5, 'WARN', 'UPLOAD', '⚠️ 附件重新上传未进行 (daily_limit_reupload, 原因: nothing_kept)'),
+        appLine(6, 'ERROR', 'UPLOAD', '❌ 附件重新上传出错 (daily_limit_reupload)')
+    ])
+    assert.equal(looked.counts.get('app.dailyLimitReupload.notMade.nothing_kept'), 1)
+    assert.equal(looked.counts.get('app.dailyLimitReupload.error'), 1)
+    assert.equal(looked.counts.get('app.unclassified.ERROR'), undefined)
+    assert.deepEqual(watch.complaints(looked), [
+        '1 request(s) bound to the account of an upload that kept no pictures: the upload switch of the daily limit was not made',
+        '1 upload switch(es) of the daily limit fell under the application: the error is on the lines after'
+    ])
+})
+
 test('a session qwen.ai refuses whatever sign-ins get is counted — the rotator’s mark, and the request asked again from another account — and the complaint of the refusal says what became of the requests (Qwen2API-27f)', () => {
     // What the app logs (src/utils/account-rotator.js#recordSessionRefused; src/utils/whole-answer-retry.js): the mark
     // of an account put out of rotation after two sign-ins in a row whose session was refused, and the whole retry
