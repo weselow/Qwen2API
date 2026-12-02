@@ -822,6 +822,42 @@ test('Qwen2API-nch: a turn that began late — a loaded machine — is what the 
   spaced(began, 200, 'loads')
 })
 
+// A timer wakes a waiting turn when the loop's clock says its time has come, and that is not the wall
+// clock: it counts in whole milliseconds, from wherever the loop's iteration stood when the timer was
+// armed. So a turn came before its own time by the wall clock (Qwen2API-1ja: 16 of 300 on a quiet
+// machine, 75 of 1500 under one), and the turn after it — armed by the wall clock — a millisecond less
+// than its gap after it by the clock a caller dates with: two pages loaded 149 ms apart at an interval
+// of 150 (signin-worker-egress.test.js). Staged here with a wall clock that stands 150 ms behind the
+// timer's: the timer fires on time, the wall clock says not yet, and the turn waits the rest out.
+test('Qwen2API-1ja: a turn woken before its time by the wall clock waits the rest out — no turn begins before its time', { timeout: 10000 }, async t => {
+  holdTheLoop(t)
+  const queue = createPageLoadQueue({ minIntervalMs: 400, random: () => 0 })
+  await queue.wait()
+  const since = Date.now()
+  // What is armed while the load waits: its own timer, and one more for as long as the wall clock stood behind.
+  const armed = []
+  const realSetTimeout = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...rest) => { armed.push(ms); return realSetTimeout(fn, ms, ...rest) })
+  const inLine = queue.wait()
+  // The timer runs on the real clock; the wall clock, from here, stands 150 ms behind it.
+  const wall = Date.now
+  t.mock.method(Date, 'now', () => wall() - 150)
+  let began
+  try {
+    await inLine
+    began = Date.now()
+  } finally {
+    t.mock.restoreAll()
+  }
+  // By the wall clock the turn began no earlier than one interval after the one before it...
+  assert.ok(began - since >= 400 - SLOP, `${began - since}ms until the second turn by the wall clock`)
+  // ...and really later than its timer woke it: the rest was waited, not forgiven.
+  assert.ok(wall() - since >= 550 - SLOP, `${wall() - since}ms until the second turn by the timer's clock`)
+  // Its own timer, and one more for the 150 ms — none when the timer itself was that late — and never a poll.
+  assert.ok(armed.length === 1 || armed.length === 2, `timers armed while it waited: ${armed.join(', ')}ms`)
+  if (armed.length === 2) assert.ok(armed[1] > 0 && armed[1] <= 150, `the rest waited out: ${armed[1]}ms`)
+})
+
 test('Qwen2API-nch: the queue says how many loads wait for their turn and how far the next one is', async t => {
   holdTheLoop(t)
   const queue = createPageLoadQueue({ minIntervalMs: 1000, random: () => 0 })

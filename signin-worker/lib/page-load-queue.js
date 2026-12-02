@@ -104,7 +104,16 @@ function createPageLoadQueue({ minIntervalMs = 10000, maxWaitMs = 120000, random
             arm(entry, Math.max(arrived, freeAt, before ? before.at + before.gap : 0))
             pack()
             await new Promise((resolve, reject) => {
-                entry.wake = () => (stopped ? reject(closed()) : resolve())
+                entry.wake = () => {
+                    if (stopped) return reject(closed())
+                    // The timer wakes the turn when the loop's clock says its time has come, and that
+                    // is not the wall clock: it counts in whole milliseconds, from wherever the loop's
+                    // iteration stood when the timer was armed. A turn so comes before `at` by the wall
+                    // clock (Qwen2API-1ja: 16 of 300 on a quiet machine, 75 of 1500 under load) — and
+                    // the turn after it is armed by the wall clock. What is left to its time is waited out.
+                    if (Date.now() < entry.at) return arm(entry, entry.at)
+                    resolve()
+                }
             })
         } finally {
             clearTimeout(entry.timer)
