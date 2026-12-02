@@ -62,6 +62,9 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
       "password": "...",
       "token": "...",
       "expires": 1234567890,
+      "quotaCooldowns": [
+        { "model": "qwen3.8-max", "cooldownEndsAt": 1767229200000 }
+      ],
       "proxy": "http://10.0.0.1:8080"
     }
   ]
@@ -69,6 +72,8 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
 ```
 
 When the [proxy](file://d:\Code\Qwen2API\src\utils\account-parser.js#L27-L27) field is `null` or missing, the account falls back to the global `PROXY_URL` (if configured).
+
+`quotaCooldowns` (optional; kept by the service — no need to edit it by hand) lists the quota marks "account + model": `model` is the upstream model name (`*` — the whole account), `cooldownEndsAt` is when the mark ends, in ms. Written as a mark changes; at start the service restores the marks that have not expired and skips those that have.
 
 > ⚠️ **Note:** Proxy URLs returned by the interface are not sanitized. This project assumes it runs in a trusted local or private network environment used by a single administrator.
 
