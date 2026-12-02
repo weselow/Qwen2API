@@ -171,6 +171,49 @@ test('hour-stats.js: the refused-session line counts the accounts put out of rot
     assert.match(run('hour-stats.js', [quiet]), /refused session: accounts put out of rotation 0 \| asked again on another account: begun 0 \(a switch each\), delivered 0\)\n {2}put out at: \n/)
 })
 
+// Since Qwen2API-h4n (2026-12-02): hour-stats.js has a line of the upload switch — a request bound to the account of its upload
+// meeting the daily-limit notice there has its pictures uploaded again on the next account for the model, and is asked once
+// more there. The lines are the counter's (tools/egress-log-watch.js): the upload's own, the whole retry made for it, and the
+// three ways it is not made. What the app logs is as tests/egress-log-watch.test.js has it.
+
+test('hour-stats.js: the upload-switch line counts the pictures uploaded again, the whole retry made for it, and the ways it is not made — with their times', t => {
+    const dir = scratch(t)
+    const at = (second, level, module, message) => `2026-12-02 10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')} [${level}] [${module}] ${message}`
+    fs.writeFileSync(path.join(dir, 'worker.masked.log'), '2026-12-02T10:00:00.000Z request POST /egress -> 200 850ms\n')
+    fs.writeFileSync(path.join(dir, 'app.masked.log'), [
+        at(0, 'INFO', 'REQUEST', '🌐 发送聊天请求'),
+        // The fact of 01.12 as Qwen2API-h4n makes of it: the notice on the account of the upload, the pictures uploaded
+        // again, the request asked once more there, and delivered.
+        at(10, 'WARN', 'UPSTREAM', '⚠️ Qwen 日限额通知 (daily_limit_notice)：账户 ske@example.invalid 的模型 qwen3.8-max 今日额度已用尽，该模型暂停轮询 60 分钟'),
+        at(10, 'WARN', 'UPLOAD', '⚠️ 附件重新上传 (daily_limit_reupload)：2 个文件（183421 字节）上传到账户 ab***@example.invalid，请求改在该账户上进行'),
+        at(10, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: daily_limit_reupload)'),
+        at(12, 'INFO', 'REQUEST', '📝 非流式整体重试成功 (原因: daily_limit_reupload)'),
+        // Inside a stream of /v1/messages: the upload's line, and the stream's own — no line of the whole retry.
+        at(30, 'WARN', 'UPLOAD', '⚠️ 附件重新上传 (daily_limit_reupload)：1 个文件（451 字节）上传到账户 cd***@example.invalid，请求改在该账户上进行'),
+        at(30, 'WARN', 'ANTHROPIC', '⚠️ Anthropic 流式日限额静默重试 (daily_limit_retry)：换一个该模型可用的账户重发本轮'),
+        at(33, 'INFO', 'ANTHROPIC', '📝 Anthropic 流式日限额静默重试成功 (daily_limit_retry_ok)：另一账户答复了本轮，客户端未见限额通知'),
+        // Not made: no account left for the model; an upload that failed.
+        at(50, 'WARN', 'UPLOAD', '⚠️ 附件重新上传未进行 (daily_limit_reupload, 原因: no_account)'),
+        at(50, 'WARN', 'REQUEST', '⚠️ 模型 qwen3.8-max 的额度在所有可用账户上已用尽，最早 3599 秒后恢复'),
+        at(70, 'WARN', 'UPLOAD', '⚠️ 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)'),
+        // A whole retry of another reason: not this one's.
+        at(80, 'WARN', 'REQUEST', '⚠️ 流式整体重试 (原因: daily_limit_notice)'),
+        at(81, 'INFO', 'REQUEST', '📝 流式整体重试成功 (原因: daily_limit_notice, 1 switch)')
+    ].join('\n') + '\n')
+    const stats = run('hour-stats.js', [dir])
+    assert.match(stats, /daily limit, pictures uploaded again on another account \(Qwen2API-h4n\): re-uploaded 2 \(3 files\) \| the request's whole retry: begun 1, delivered 1 \| not made: nothing kept 0, no account 1, upload failed 1\n/)
+    assert.match(stats, / {2}re-uploaded at: 10:00:10 10:00:30 \| delivered at: 10:00:12\n/)
+    // The whole retry is tallied with the other retries, by its reason — one begun, one delivered, beside the notice's; the
+    // upload's lines are not retries.
+    assert.match(stats, /jk9 retries started: 2 \[\["daily_limit_reupload",1\],\["daily_limit_notice",1\]\]/)
+    assert.match(stats, /jk9 retries delivered: 2 \[\["daily_limit_reupload",1\],\["daily_limit_notice",1\]\]/)
+    // Nothing of it in the logs: the line is there and says zero.
+    const quiet = scratch(t)
+    fs.writeFileSync(path.join(quiet, 'worker.masked.log'), '2026-12-02T10:00:00.000Z request POST /egress -> 200 850ms\n')
+    fs.writeFileSync(path.join(quiet, 'app.masked.log'), `${at(0, 'INFO', 'REQUEST', '🌐 发送聊天请求')}\n`)
+    assert.match(run('hour-stats.js', [quiet]), /daily limit, pictures uploaded again on another account \(Qwen2API-h4n\): re-uploaded 0 \(0 files\) \| the request's whole retry: begun 0, delivered 0 \| not made: nothing kept 0, no account 0, upload failed 0\n {2}re-uploaded at: {2}\| delivered at: \n/)
+})
+
 test('hour-stats.js: the chats/new road the whole retry takes, a switch that had nowhere to start, and the retry not made for a client gone — by the counter\'s patterns (Qwen2API-zps)', t => {
     const dir = scratch(t)
     const at = (second, level, module, message) => `2026-12-01 10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')} [${level}] [${module}] ${message}`
