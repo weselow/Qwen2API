@@ -1261,6 +1261,16 @@ const logEgressInterruption = (kind, error, account, { emittedBlocks, action }) 
   );
 };
 
+// Since Qwen2API-0rc (2026-12-02): the options a correcting round of the handlers' own is sent with. A request whose pictures
+// were uploaded from an account's page is served by that account and no other (Qwen2API-fjk): the request's own send names it
+// (handleAnthropicMessages' send), and so does the round the turn gate asks for — sent without an account, the rotator took
+// another, which is not told to look in the first one's store, and the answer was made without the pictures, nothing saying
+// so. The twin of Qwen2API-q9r on this road (chat.js#boundToTheUploadAccount). The account is read where the send is made,
+// not where the handler begins: since Qwen2API-h4n the stream's switch for the daily-limit notice uploads the pictures again
+// on another account, and from then that one is the request's. For any other request the options are given back as they came.
+const boundToTheUploadAccount = (ctx, options) =>
+  (ctx.accountPinned === true && ctx.currentAccount ? { ...options, currentAccount: ctx.currentAccount } : options);
+
 /**
  * 处理流式 Anthropic 响应
  * @param {object} res - Express 响应
@@ -1276,6 +1286,8 @@ const logEgressInterruption = (kind, error, account, { emittedBlocks, action }) 
  *   pictures were uploaded from that account's page (Qwen2API-fjk). The failover of a mid-stream break is not made
  *   for it (Qwen2API-m2o). For the daily-limit notice it is switched once, its pictures uploaded again on another
  *   account (Qwen2API-h4n) — through `ctx.rehomeUploads`; without it the error goes out as it is (Qwen2API-0mj).
+ *   The round the turn gate asks for again is sent on the account the request is on then (`ctx.currentAccount`, read
+ *   where the send is made — after the switch, the account of the upload again; Qwen2API-0rc, `boundToTheUploadAccount`).
  * @param {object} [ctx.wholeAnswerRetry] - The request's retry (utils/whole-answer-retry.js): asked whether the
  *   notice has a switch left, and for the accounts whose session refused this request so far
  * @param {(notice: Error) => Promise<object|null>} [ctx.rehomeUploads] - Since Qwen2API-h4n (2026-12-02): the
@@ -2116,9 +2128,10 @@ const handleAnthropicStream = async (res, ctx, upstream) => {
         // El hint sale del snapshot ya armado: los errores y la evidencia son los del
         // intento que la puerta acaba de rechazar, no los de un instante posterior.
         const hint = retryHintFor(retryReason, gateSnapshot, { toolChoice, allowedToolNames });
+        // The round goes where the request is: on the account of the upload, for a request bound to it (Qwen2API-0rc).
         retryResp = await sendRequest(
           appendRetryHint(requestBody, hint, { header: ANTHROPIC_RETRY_HINT_HEADER }),
-          upstreamOptions
+          boundToTheUploadAccount(ctx, upstreamOptions)
         );
       });
     } catch (e) {
@@ -2283,6 +2296,10 @@ const handleAnthropicStream = async (res, ctx, upstream) => {
  * @param {object} res - Express 响应
  * @param {Object} ctx - 处理上下文
  * @param {object} upstream - 上游 axios 响应
+ * @param {object} [ctx.currentAccount] - The account the request is on — the one that answered the round read above
+ * @param {boolean} [ctx.accountPinned] - The request can be served by the account its pictures were uploaded from and no
+ *   other (Qwen2API-fjk). Since Qwen2API-0rc the round the turn gate asks for again is sent on that account
+ *   (`ctx.currentAccount`; `boundToTheUploadAccount`) — as the stream's is. A request that uploaded nothing names none.
  * @returns {Promise<boolean>} 答案已交付给客户端时为 true；处理器自己回答了失败时非 true
  *   （utils/whole-answer-retry.js 以此区分「交付」与「答了失败」）
  */
@@ -2674,9 +2691,10 @@ const handleAnthropicNonStream = async (res, ctx, upstream) => {
 
     let retryResp;
     try {
+      // The round goes where the request is: on the account of the upload, for a request bound to it (Qwen2API-0rc).
       retryResp = await sendRequest(
         appendRetryHint(requestBody, hint, { header: ANTHROPIC_RETRY_HINT_HEADER }),
-        upstreamOptions
+        boundToTheUploadAccount(ctx, upstreamOptions)
       );
     } catch (e) {
       // The client went away and its request was ended for it: nothing failed (Qwen2API-4l1).
@@ -2974,6 +2992,8 @@ const handleAnthropicMessages = async (req, res) => {
     // `client`: a client that goes away ends the chat's creation and the attachment of a
     // context too, before the completions call — on every send of the request: the turns
     // of its agent and its retries take these same options (Qwen2API-4l1).
+    // Since Qwen2API-0rc (2026-12-02): with these options, a correcting round of a request bound to the account of its
+    // upload names that account too (boundToTheUploadAccount, in both handlers) — as the request's own send does below.
     const upstreamOptions = { allowContextCompaction: !hasTools, contextPrefixKey, client };
     // One request as the client made it: the first, and the whole retry after it — the same body and the
     // same options again (Qwen2API-jk9).
