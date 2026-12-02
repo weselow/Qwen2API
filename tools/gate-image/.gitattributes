@@ -1,0 +1,3 @@
+# The wrapper runs wherever the gate runs, and a script with CRLF does not run in bash:
+# LF in every working tree, whatever the platform — the way tools/prod-host keeps its scripts.
+*.sh text eol=lf
