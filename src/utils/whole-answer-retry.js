@@ -128,12 +128,28 @@
  * On the second account the notice is the 429 it is. The two handlers that switch inside their own stream and turn
  * make this switch themselves, on the same `takeUploadSwitch` — a stream of /v1/messages has its message_start out
  * by then, and the agent runtime's turn goes on in the client's stream — and upload through the same `rehome`.
+ *
+ * The quota said by an error frame is the notice by another word, and gets its switches (Qwen2API-cqe, 2026-12-02). qwen answered
+ * 200 and its stream carried an error event with `code: "quota_limit"` — seen live on prod, 02.12.2026, ten times in two hours, on
+ * qwen3.7-plus and all without a stream —, and the catch of the plain answer without a stream answered 429 and marked the pair, with
+ * other accounts free for the model: every such answer put one more account out of the model for an hour, and the client was told to
+ * wait. The owner's word: it is switched as the notice is, and the client gets the 429 when for the model no account is left without a
+ * mark. On one road — chat.js#handleNonStreamResponse, the answer read whole without tools. Its catch marks the pair where the frame
+ * is read (utils/upstream-error.js#noteQuotaFrame) and asks `wants` of the retry, true for such an error since Qwen2API-cqe while the
+ * request has a switch, as for the notice. From there the way is the notice's: the request is made again from its start on another
+ * account, and the switches ARE the notice's — their count, their ceiling and their clock are one (takeNoticeSwitch) —, so a request is
+ * asked again for the two of them together as many times as there are accounts left for the model. A request bound to the account of
+ * its upload gets the one switch with its pictures uploaded again (Qwen2API-h4n, above), or none without the bytes. The retry is made
+ * with `quotaFrame` for that road alone: a stream and an agent's turn have their own answers to the quota — a switch of their own,
+ * inside the stream or the turn —, and `wants` stays false for the frame there, as it was. What is not the notice's: the mark lasts as
+ * long as the error says, not the notice's hour; and a 429 answered where the switch could not be made is the frame's own — its
+ * message, its code, its wait —, as the handler always wrote it.
  */
 
 const { logger } = require('./logger')
 const { isRetryableNetworkError, refusedSessionAccount } = require('./request.js')
 const {
-  ChatCreationError, UpstreamResponseError, isContextAttachmentError, DailyLimitNoticeError
+  ChatCreationError, UpstreamResponseError, isContextAttachmentError, DailyLimitNoticeError, isQuotaFrameError
 } = require('./upstream-error.js')
 const { isClientGone } = require('./client-gone')
 const { COMPLETIONS_TIMEOUT_MS } = require('./browser-egress.js')
@@ -167,8 +183,13 @@ const DAILY_LIMIT = 'daily_limit_notice'
 // How they name the request's one re-ask with its pictures uploaded again on another account (Qwen2API-h4n): the
 // same two lines, with this reason. The upload's own line is next to them (utils/upload-switch.js).
 const DAILY_LIMIT_REUPLOAD = 'daily_limit_reupload'
+// How they name the switch made for the quota said by an error frame (Qwen2API-cqe): the same two lines, with this
+// reason — the notice's switch by another word, on the notice's own count (takeNoticeSwitch). Of a request bound to
+// the account of its upload the switch is the upload's, named as the notice's is (DAILY_LIMIT_REUPLOAD).
+const QUOTA_FRAME = 'quota_frame'
 
-// How many times, at the very most, one request is asked again for the daily-limit notice (Qwen2API-jy9). The
+// How many times, at the very most, one request is asked again for the daily-limit notice (Qwen2API-jy9) — and, since
+// Qwen2API-cqe, for the quota said by an error frame with it: the two are one wall, and share the ceiling. The
 // switches end by themselves while the marks take — an account that gave the notice is out of the model's
 // rotation for an hour, so no switch asks the same account twice — and a request never needs more of them than
 // the pool has accounts. This is for the case in which that does not hold: a pool that keeps handing back an
@@ -258,7 +279,9 @@ const reasonFor = ({ thrown = null, refused = null, broke = null }) => {
     // lets its refusal out like a broken read; the word on it may be page_closed. The verdict the
     // application reads off a frame — a quota, a challenge — is an UpstreamResponseError. A
     // context attachment that failed is a ContextExternalizationError, and its cause may well
-    // say "other side closed". The handler that asked, or read, answers these as it always did.
+    // say "other side closed". The handler that asked, or read, answers these as it always did
+    // — the quota's frame alone excepted, and on one road: it is no death, and `run` has a
+    // switch of its own for it (Qwen2API-cqe), which is not made from here.
     // What is left is a read of an answer that broke: the relay's plain Error with the worker's
     // word on it (browser-egress.js#relayFailure), or a direct transport's error with the
     // network's code.
@@ -294,14 +317,22 @@ const CLIENT_LEFT = Symbol('client left')
  *   asked again for a session qwen.ai refused (Qwen2API-27f); the whole retry is not touched by it
  *   (Qwen2API-0mj). For the daily-limit notice it is asked again once, its pictures uploaded again on
  *   another account (Qwen2API-h4n) — while `reuploadable` says their bytes are kept; without that it is
- *   not asked again, as it was under Qwen2API-0mj.
+ *   not asked again, as it was under Qwen2API-0mj. Since Qwen2API-cqe the same for the quota said by an
+ *   error frame.
  * @param {() => boolean} [request.reuploadable] - Since Qwen2API-h4n (2026-12-02): whether the pictures the
  *   request uploaded on its account are kept with their bytes, ready to be uploaded again on another
  *   (utils/upload-switch.js). Asked of a request bound to one account alone: with the bytes there its notice
- *   gets the request's one upload switch, without them nothing changes
+ *   gets the request's one upload switch, without them nothing changes — the quota's error frame too, since
+ *   Qwen2API-cqe
+ * @param {boolean} [request.quotaFrame] - Since Qwen2API-cqe (2026-12-02): the quota said by an error frame
+ *   (utils/upstream-error.js#isQuotaFrameError) gets the request's switches, the notice's, on this road. Set for
+ *   the plain answer without a stream of chat.js alone (handleNonStreamResponse), whose handler marks the pair
+ *   where the frame is read and asks `wants`; `run` switches for the frame only where it is set. A stream and an
+ *   agent's turn answer the quota by their own — a switch inside the stream or the turn, or the client's 429 —,
+ *   and for them `wants` stays false for the frame, as it always was
  * @returns {{run: Function, wants: Function, takeNoticeSwitch: Function, refusedSessions: Function, takeUploadSwitch: Function}}
  */
-const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null, pinned = null, reuploadable = null } = {}) => {
+const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null, pinned = null, reuploadable = null, quotaFrame = false } = {}) => {
     const startedAt = clock()
     const gone = () => client?.gone() === true
     // The ceiling of the notice's switches for this request, as it stands when the request begins
@@ -412,12 +443,17 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
          * always did — a stream too once it has said something to its client.
          * Since Qwen2API-0mj: the same for the daily-limit notice — true while the request has a
          * switch for it, and true when the client is gone, for the same reason.
+         * Since Qwen2API-cqe: the same for the quota said by an error frame, on the one road that
+         * switches it (`quotaFrame`) — the pair is marked by the handler before it asks here. On every
+         * other road false for the frame, as it always was.
          * @param {Error} error - As the read of the answer ended
          * @returns {boolean}
          */
-        wants: (error) => error instanceof DailyLimitNoticeError
-            ? (gone() || wantsNotice())
-            : !spent && judge({ broke: error }) !== null,
+        wants: (error) => {
+            if (error instanceof DailyLimitNoticeError) return gone() || wantsNotice()
+            if (quotaFrame && isQuotaFrameError(error)) return gone() || wantsNotice()
+            return !spent && judge({ broke: error }) !== null
+        },
 
         /**
          * Whether the request has its one re-ask with its pictures uploaded again on another account, and the
@@ -455,7 +491,9 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
 
         /**
          * One request answered whole, with its one retry — and with as many switches for the daily-limit
-         * notice as the request has (Qwen2API-jy9), and for a session qwen.ai refused (Qwen2API-27f).
+         * notice as the request has (Qwen2API-jy9), for a session qwen.ai refused (Qwen2API-27f), and since
+         * Qwen2API-cqe for the quota said by an error frame, on the road that switches it (`quotaFrame`): the
+         * notice's own switches, the two of them together.
          * @param {object} handlers
          * @param {(refusedSessions?: string[]) => Promise<object>} handlers.send - One sendChatRequest, as the client made the request.
          *   It takes the accounts whose session refused this request's chats/new so far (Qwen2API-27f), for the
@@ -467,9 +505,10 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
          * @param {(notice: DailyLimitNoticeError) => Promise<object|null>} [handlers.rehome] - Since Qwen2API-h4n
          *   (2026-12-02): uploads the pictures of a request bound to the account of its upload again on another
          *   account (utils/upload-switch.js), and makes that the account of the next send — the same send, asked
-         *   after it. An object: done. Null: nothing was done — no bytes kept, no account left, the upload failed —,
-         *   and the notice goes back as it came, for the controller to answer as it always did. A client that went
-         *   away while the upload was out is thrown as it is.
+         *   after it. Given the error to answer where nothing is done — the notice's, or since Qwen2API-cqe the
+         *   quota's error frame. An object: done. Null: nothing was done — no bytes kept, no account left, the
+         *   upload failed —, and the error goes back as it came, for the controller to answer as it always did.
+         *   A client that went away while the upload was out is thrown as it is.
          * @returns {Promise<boolean>} Whether the client got its answer. What is not retried here is thrown back,
          *   or given to `refused`, for the controller to answer as it always did.
          */
@@ -505,8 +544,11 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
                         const delivered = await answer(upstream)
                         if (reason && delivered === true) {
                             // Since Qwen2API-jy9: how many switches the notice took to get here, said in the line; since
-                            // Qwen2API-27f the same of a refused session.
-                            const count = reason === DAILY_LIMIT ? noticeSwitches : reason === SESSION_REFUSED ? sessionSwitches : 0
+                            // Qwen2API-27f the same of a refused session; since Qwen2API-cqe the count is the notice's
+                            // for the quota's error frame too — the switches of the wall, by whichever word it came.
+                            const count = reason === DAILY_LIMIT || reason === QUOTA_FRAME
+                                ? noticeSwitches
+                                : reason === SESSION_REFUSED ? sessionSwitches : 0
                             const switches = count > 0 ? `, ${count} switch${count === 1 ? '' : 'es'}` : ''
                             logger.info(`${deliveredLine} (原因: ${reason}${switches})`, 'REQUEST')
                         }
@@ -522,15 +564,29 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
                 // for the controller to answer the 429. Since Qwen2API-jy9 the switch is one per account that
                 // gives the notice — under the ceiling and the budget of the request —, and does not spend the
                 // whole retry: a death of a switch of the notice's still gets the request's one retry.
-                if (failure.broke instanceof DailyLimitNoticeError) {
-                    if (gone()) return false
+                // Since Qwen2API-cqe (2026-12-02): or the answer was the quota said by an error frame — qwen's
+                // `quota_limit` —, on the one road that switches it (`quotaFrame`): the same wall, and from here
+                // the notice's way. The pair was marked where the frame was read, by the handler
+                // (src/controllers/chat.js#handleNonStreamResponse, utils/upstream-error.js#noteQuotaFrame),
+                // before the error was let out here. The reason on the lines says which of the two it was.
+                const notice = failure.broke instanceof DailyLimitNoticeError
+                if (notice || (quotaFrame && isQuotaFrameError(failure.broke))) {
+                    if (gone()) {
+                        // Of the notice its recognition line is already in the journal. Of the frame nothing would
+                        // say why no switch was made: the retry's own line does, as it does for a death
+                        // (Qwen2API-056). Nothing of it is logged as a failure.
+                        if (!notice) logger.warn(`${begunLine}不需要 (原因: client_left)`, 'REQUEST')
+                        return false
+                    }
                     // The stream has said something to its client: what went out is not taken back, bound or not.
                     if (spoken?.() === true) throw failure.broke
                     // Since Qwen2API-h4n (2026-12-02): a request bound to the account of its upload — once, with its
                     // pictures uploaded again on the next account for the model, and the request made there. The
                     // switch is taken before anything is uploaded (takeUploadSwitch): it is the request's ONE re-ask,
                     // and a death after it gets no retry, whatever became of the upload. Not done — no bytes kept, no
-                    // account, the upload failed — the notice goes back as it came, as it did before.
+                    // account, the upload failed — the notice goes back as it came, as it did before. Since
+                    // Qwen2API-cqe the same for the quota's error frame: the upload's switch is the upload's, and is
+                    // named as it is; which wall it was made for, the recognition's line says.
                     if (pinned?.() === true) {
                         if (typeof rehome !== 'function' || !takeUploadSwitch()) throw failure.broke
                         let rehomed = null
@@ -548,9 +604,10 @@ const createWholeAnswerRetry = ({ client = null, streamed = false, spoken = null
                         continue
                     }
                     // The switch is asked of takeNoticeSwitch, and taken, in one: its answer is what the request
-                    // goes by — the clock is read once, and a switch is never made that was not counted.
+                    // goes by — the clock is read once, and a switch is never made that was not counted. The notice's
+                    // count, for the frame as for the notice (Qwen2API-cqe).
                     if (!takeNoticeSwitch()) throw failure.broke
-                    reason = DAILY_LIMIT
+                    reason = notice ? DAILY_LIMIT : QUOTA_FRAME
                     logger.warn(`${begunLine} (原因: ${reason})`, 'REQUEST')
                     continue
                 }
@@ -619,5 +676,6 @@ module.exports = {
     CHATS_NEW_TIMEOUT_PAUSE_MS,
     DAILY_LIMIT_SWITCHES_MAX,
     SESSION_REFUSED_SWITCHES_MAX,
-    DAILY_LIMIT_REUPLOAD
+    DAILY_LIMIT_REUPLOAD,
+    QUOTA_FRAME
 }

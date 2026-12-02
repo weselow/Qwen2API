@@ -170,6 +170,23 @@ const uploadStsFailed = A.filter(x => /请求STS Token失败 \(重试: \d+\)$/.t
 const uploadFlowFailed = A.filter(x => /文件上传流程失败$/.test(x.l));
 console.log('uploads failed (Qwen2API-v0t): the STS token call ' + uploadStsFailed.length + ' | the flow\'s line ' + uploadFlowFailed.length);
 console.log('  sts failed at: ' + times(uploadStsFailed) + ' | flow failed at: ' + times(uploadFlowFailed));
+// Since Qwen2API-cqe (2026-12-02): the quota said by an error frame — qwen's `quota_limit` under a 200 — on the road without a stream
+// of /v1/chat/completions: recognized, the pair "account + model" put out of rotation, and the request asked again on another account
+// while one is left for the model, as for the daily-limit notice — on the notice's own switches. The lines are the counter's
+// (tools/egress-log-watch.js): the recognition — app.quotaFrame, by the code on the line —, and the request's whole retry made for it
+// — app.wholeAnswerRetry.quota_frame, one begun line for every switch —, with the delivered line that says how many there were
+// (app.quotaFrameRetry.*). A frame the client was answered 429 for, no switch made, is still the handler's failed line — "non-stream
+// failed" below, as it was before the switch. Anchored as the daily limit's are.
+const quotaFrames = A.filter(x => /\(quota_frame\)：账户/.test(x.l));
+const quotaFrameCodes = tally(quotaFrames, x => (/\(quota_frame\)：账户 \S+ 的模型 \S+，code (.+)$/.exec(x.l) || [0, '?'])[1]);
+const quotaWhole = retryW.filter(x => /整体重试 \(原因: quota_frame\)$/.test(x.l));
+const quotaWholeOk = retryI.filter(x => /整体重试成功 \(原因: quota_frame(?:, \d+ switch(?:es?)?)?\)$/.test(x.l));
+const quotaSwitches = quotaWholeOk.map(x => (/整体重试成功 \(原因: quota_frame, (\d+) switch(?:es)?\)/.exec(x.l) || [0, null])[1])
+  .filter(x => x !== null).map(Number);
+console.log('quota by an error frame (Qwen2API-cqe): answered with it ' + quotaFrames.length + ' ' + JSON.stringify(quotaFrameCodes) +
+  ' | asked again on another account: begun ' + quotaWhole.length + ' (a switch each), delivered ' + quotaWholeOk.length +
+  '; their switches ' + quotaSwitches.reduce((sum, n) => sum + n, 0) + ' over ' + quotaSwitches.length + ' request(s), more than one: ' + quotaSwitches.filter(n => n > 1).length);
+console.log('  answered with it at: ' + times(quotaFrames) + ' | delivered at: ' + times(quotaWholeOk));
 // Since Qwen2API-27f (2026-12-01): a session qwen.ai refuses whatever sign-ins get. The lines are the counter's
 // (tools/egress-log-watch.js): the rotator's mark — app.sessionRefused.cooldowns, once per account put out of rotation
 // for half an hour after two sign-ins in a row whose session was refused —; and the request's whole retry made for

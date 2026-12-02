@@ -497,6 +497,13 @@ test('the shapes it reads are the shapes the code prints', () => {
         [read('src/utils/request.js'), ' 的额度在所有可用账户上已用尽，最早 '],
         [read('src/utils/account-rotator.js'), '额度已耗尽，该模型暂停轮询 ${'],
         [read('src/utils/account-rotator.js'), '`账户 ${email} 额度已耗尽，暂停轮询 ${'],
+        // Since Qwen2API-cqe (2026-12-02): the quota said by an error frame — its line of recognition, and the reason of the
+        // switch the whole retry makes for it, on the notice's own count.
+        [read('src/utils/upstream-error.js'), "const QUOTA_FRAME_LOG = 'quota_frame'"],
+        [read('src/utils/upstream-error.js'), 'Qwen 以错误帧报告额度耗尽 (${QUOTA_FRAME_LOG})：账户'],
+        [read('src/utils/upstream-error.js'), '的模型 ${model || \'*\'}，code ${code}'],
+        [read('src/utils/whole-answer-retry.js'), "const QUOTA_FRAME = 'quota_frame'"],
+        [read('src/utils/whole-answer-retry.js'), 'reason = notice ? DAILY_LIMIT : QUOTA_FRAME'],
         // Since Qwen2API-056 (2026-11-30): the one reason of a begun retry that follows a failure line of the app's
         // (tools/egress-log-watch.js, TAKES_A_FAILURE).
         [read('src/utils/whole-answer-retry.js'), "const UPSTREAM_5XX = 'upstream_5xx'"],
@@ -652,10 +659,11 @@ test('a stream asked for once more while nothing of it had reached its client is
 test('the why of a retry the counter reads are the reasons the retry is given, each spelled as the code spells it (Qwen2API-jk9)', () => {
     // Read off the module's own words, without loading it: it brings in the request path and the account manager.
     const helper = read('src/utils/whole-answer-retry.js')
-    // Since Qwen2API-0mj: the daily-limit notice is a reason too — the request's one retry, asked for it.
-    const named = [...helper.matchAll(/^const (?:BROKEN|NETWORK_ERROR|UPSTREAM_5XX|CHATS_NEW_TIMED_OUT|DAILY_LIMIT) = '([a-z_0-9]+)'$/gm)]
+    // Since Qwen2API-0mj: the daily-limit notice is a reason too — the request's one retry, asked for it; since Qwen2API-cqe the
+    // quota said by an error frame, on the notice's own switches.
+    const named = [...helper.matchAll(/^const (?:BROKEN|NETWORK_ERROR|UPSTREAM_5XX|CHATS_NEW_TIMED_OUT|DAILY_LIMIT|QUOTA_FRAME) = '([a-z_0-9]+)'$/gm)]
     assert.deepEqual(named.map(([, reason]) => reason).sort(),
-        ['chats_new_timeout', 'daily_limit_notice', 'network_error', 'upstream_5xx', 'upstream_broke'])
+        ['chats_new_timeout', 'daily_limit_notice', 'network_error', 'quota_frame', 'upstream_5xx', 'upstream_broke'])
     for (const [, reason] of named) {
         const counts = watch.summarize(retried(5, `${reason}, something after the comma`)).counts
         assert.equal(counts.get('app.wholeAnswerRetry'), 1, reason)
@@ -737,6 +745,86 @@ test('a request switched more than once for the daily-limit notice is told from 
     assert.equal(report.counts.get('app.dailyLimitRetry.multi'), 2, 'two of the three needed more than one')
     assert.equal(report.counts.get('app.unclassified.WARN'), undefined)
     assert.equal(report.counts.get('app.unclassified.INFO'), undefined)
+})
+
+test('the quota said by an error frame is counted — recognized by its code, switched by the whole retry, delivered — and is no complaint (Qwen2API-cqe)', () => {
+    // What the app logs when qwen answers a request without a stream with the quota's error frame — `quota_limit` under a 200
+    // (src/utils/upstream-error.js#noteQuotaFrame, read in src/controllers/chat.js#handleNonStreamResponse; the switch of
+    // src/utils/whole-answer-retry.js#run). The limit is qwen's, and nothing of it is the app's to be complained of. The account
+    // on the line goes nowhere.
+    const recognized = (minute, account, code, model = 'qwen3.7-plus') =>
+        appLine(minute, 'WARN', 'UPSTREAM', `⚠️ Qwen 以错误帧报告额度耗尽 (quota_frame)：账户 ${account} 的模型 ${model}，code ${code}`)
+    const marked = (minute, account, minutes = 60, model = 'qwen3.7-plus') =>
+        appLine(minute, 'WARN', 'ACCOUNT', `⚠️ 账户 ${account} 模型 ${model} 额度已耗尽，该模型暂停轮询 ${minutes} 分钟`)
+    const begun = minute => appLine(minute, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: quota_frame)')
+    const delivered = (minute, switches) => appLine(minute, 'INFO', 'REQUEST', `📝 非流式整体重试成功 (原因: quota_frame, ${switches} switch${switches === 1 ? '' : 'es'})`)
+    const report = watch.summarize([
+        // The fact of 02.12 as Qwen2API-cqe makes of it: the frame on one account, the request asked again on another, delivered.
+        recognized(1, 'one@example.invalid', 'quota_limit'), marked(1, 'one@example.invalid'),
+        begun(1), delivered(1, 1),
+        // The old word of the wall, on two accounts: two switches before the answer.
+        recognized(2, 'two@example.invalid', 'RateLimited'), marked(2, 'two@example.invalid', 120),
+        recognized(2, 'three@example.invalid', 'RateLimited'), marked(2, 'three@example.invalid', 120),
+        begun(2), begun(2), delivered(2, 2),
+        // The notice and the frame on one request: two switches of one budget, delivered under the reason of the last.
+        appLine(3, 'WARN', 'UPSTREAM', '⚠️ Qwen 日限额通知 (daily_limit_notice)：账户 four@example.invalid 的模型 qwen3.8-max 今日额度已用尽，该模型暂停轮询 60 分钟'),
+        appLine(3, 'WARN', 'ACCOUNT', '⚠️ 账户 four@example.invalid 模型 qwen3.8-max 额度已耗尽，该模型暂停轮询 60 分钟'),
+        appLine(3, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: daily_limit_notice)'),
+        recognized(3, 'five@example.invalid', 'quota_limit', 'qwen3.8-max'), marked(3, 'five@example.invalid', 60, 'qwen3.8-max'),
+        begun(3), delivered(3, 2),
+        // The last account: the request asked away from once more, and the request module's own refusal ends it.
+        recognized(4, 'six@example.invalid', 'quota_limit'), marked(4, 'six@example.invalid'),
+        begun(4),
+        appLine(4, 'WARN', 'REQUEST', '⚠️ 模型 qwen3.7-plus 的额度在所有可用账户上已用尽，最早 3599 秒后恢复'),
+        // Where no switch could be made — a request bound to the account of its upload with no bytes kept: the handler's own
+        // line, and the client's 429 as before the switch existed.
+        recognized(5, 'seven@example.invalid', 'quota_limit'), marked(5, 'seven@example.invalid'),
+        appLine(5, 'ERROR', 'CHAT', '❌ 非流式聊天处理错误'),
+        // A client gone as the frame was read: the retry's own line, and no switch.
+        recognized(6, 'eight@example.invalid', 'quota_limit'), marked(6, 'eight@example.invalid'),
+        appLine(6, 'WARN', 'REQUEST', '⚠️ 非流式整体重试不需要 (原因: client_left)'),
+        // An account with no name to mark, and a code of no shape of a code.
+        appLine(7, 'WARN', 'UPSTREAM', '⚠️ Qwen 以错误帧报告额度耗尽 (quota_frame)：账户 unknown 的模型 *，code other thing')
+    ])
+    assert.equal(report.counts.get('app.quotaFrame'), 8, 'every answer that carried the frame, switched or not')
+    assert.equal(report.counts.get('app.quotaFrame.code.quota_limit'), 5, 'by the code on the line')
+    assert.equal(report.counts.get('app.quotaFrame.code.RateLimited'), 2)
+    assert.equal(report.counts.get('app.quotaFrame.code.other'), 1)
+    assert.equal(report.counts.get('app.quotaMarked.model'), 8, 'seven of the frame, one of the notice: the rotator\'s line, counted as every mark is')
+    assert.equal(report.counts.get('app.wholeAnswerRetry'), 6, 'every switch that began, the notice\'s among them')
+    assert.equal(report.counts.get('app.wholeAnswerRetry.quota_frame'), 5, 'every switch the frame began')
+    assert.equal(report.counts.get('app.wholeAnswerRetry.daily_limit_notice'), 1)
+    assert.equal(report.counts.get('app.wholeAnswerRetry.delivered'), 3)
+    assert.equal(report.counts.get('app.quotaFrameRetry.delivered'), 3, 'delivered after the frame, on the road of the whole answer')
+    assert.equal(report.counts.get('app.quotaFrameRetry.switches'), 5, 'the switches they took in all — the notice\'s own with the frame\'s where both came')
+    assert.equal(report.counts.get('app.quotaFrameRetry.multi'), 2, 'two of the three needed more than one')
+    assert.equal(report.counts.get('app.dailyLimitNotice'), 1)
+    assert.equal(report.counts.get('app.dailyLimitRetry.delivered'), undefined, 'not the notice\'s delivered: another count, and that request was delivered under the frame\'s reason')
+    assert.equal(report.counts.get('app.dailyLimitExhausted'), 1)
+    assert.equal(report.counts.get('app.wholeAnswerFailed'), 1, 'the one 429 with no switch made: said, as the notice\'s is')
+    assert.equal(report.counts.get('app.wholeAnswerRetry.clientLeft'), 1)
+    assert.equal(report.counts.get('app.unclassified.WARN'), undefined)
+    assert.equal(report.counts.get('app.unclassified.INFO'), undefined)
+    assert.equal(report.counts.get('app.unclassified.ERROR'), undefined)
+    assert.equal(report.unknown.size, 0)
+    assert.doesNotMatch(JSON.stringify([...report.unknown.keys()]), /example\.invalid/)
+    // The one complaint is of the 429 answered with no switch made — the handler's failed line; the frame itself is none.
+    assert.deepEqual(watch.complaints(report), ['1 answer(s) failed while the application handled them: 0 with a stream, 1 without'])
+    const { text } = watch.render(report)
+    assert.match(text, /quotaFrame {2}8/)
+    assert.match(text, /quotaFrame\.code\.quota_limit {2}5/)
+    assert.match(text, /wholeAnswerRetry\.quota_frame {2}5/)
+    assert.match(text, /quotaFrameRetry\.delivered {2}3/)
+    assert.match(text, /quotaFrameRetry\.switches {2}5/)
+
+    // Switched and delivered throughout, there is nothing to look at: the limit is qwen's.
+    const quiet = watch.summarize([
+        recognized(1, 'one@example.invalid', 'quota_limit'), marked(1, 'one@example.invalid'), begun(1), delivered(1, 1),
+        recognized(2, 'two@example.invalid', 'quota_limit'), marked(2, 'two@example.invalid'), begun(2),
+        appLine(2, 'WARN', 'REQUEST', '⚠️ 模型 qwen3.7-plus 的额度在所有可用账户上已用尽，最早 3599 秒后恢复')
+    ])
+    assert.deepEqual(watch.complaints(quiet), [])
+    assert.equal(watch.render(quiet).verdict, 'OK')
 })
 
 test('the upload switch of the daily limit is counted — the pictures uploaded again, the request delivered by its whole retry, and the ways it is not made (Qwen2API-h4n)', () => {
@@ -1015,6 +1103,26 @@ test('a taken retry that ended in a switch for the daily-limit notice is not clo
     ])
     assert.equal(report.counts.get('app.wholeAnswerRetry.taken'), 1)
     assert.equal(report.counts.get('app.wholeAnswerRetry.taken.delivered'), undefined, 'the delivered line of another reason closes nothing')
+    assert.deepEqual(saidTaken(watch.render(report).text), [1, 0, 1])
+    assert.deepEqual(watch.complaints(report), [NOT_DELIVERED])
+})
+
+test('a taken retry that ended in a switch for the quota’s error frame is not closed by its delivered line either — it reads as not delivered (Qwen2API-cqe, Qwen2API-056)', () => {
+    // The frame that meets a death's retry is switched for too (src/utils/whole-answer-retry.js, `run`; tests/quota-frame-retry
+    // .test.js), and the delivered line then carries the frame's reason. The rule of the notice's: a delivered line of another
+    // reason closes no taken retry.
+    const report = watch.summarize([
+        ...STARTUP,
+        ...generation(1),
+        ...refusedHead(2, 502), ...retried(2, 'upstream_5xx, 502', false),
+        appLine(3, 'WARN', 'UPSTREAM', '⚠️ Qwen 以错误帧报告额度耗尽 (quota_frame)：账户 one@example.invalid 的模型 qwen3.8-max，code quota_limit'),
+        appLine(3, 'WARN', 'ACCOUNT', '⚠️ 账户 one@example.invalid 模型 qwen3.8-max 额度已耗尽，该模型暂停轮询 60 分钟'),
+        appLine(3, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: quota_frame)'),
+        appLine(4, 'INFO', 'REQUEST', '📝 非流式整体重试成功 (原因: quota_frame, 1 switch)')
+    ])
+    assert.equal(report.counts.get('app.wholeAnswerRetry.taken'), 1)
+    assert.equal(report.counts.get('app.wholeAnswerRetry.taken.delivered'), undefined, 'the delivered line of another reason closes nothing')
+    assert.equal(report.counts.get('app.quotaFrameRetry.delivered'), 1, 'counted where it is: with the frame\'s switches')
     assert.deepEqual(saidTaken(watch.render(report).text), [1, 0, 1])
     assert.deepEqual(watch.complaints(report), [NOT_DELIVERED])
 })

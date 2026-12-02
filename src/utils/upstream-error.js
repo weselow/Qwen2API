@@ -39,13 +39,30 @@ const assertChatCreationResponse = (payload) => {
 /**
  * Cuota diaria agotada. Qwen la anuncia con `data.code = 'RateLimited'` y el texto
  * "You've reached the upper limit for today's usage." (observado en vivo en las sesiones
- * reales del usuario, 2026-08-21).
+ * reales del usuario, 2026-08-21), y desde Qwen2API-cqe se lee aqui su otra palabra: `error.code =
+ * 'quota_limit'`, sin texto ninguno (isQuotaFrameError).
  *
  * Vive AQUI y solo aqui: los dos controladores son gemelos y cada uno lo traducia —o no—
  * a su manera. /v1/messages lo entregaba como 500 `api_error` y /v1/chat/completions como
  * 502 `upstream_error`; con ninguno de los dos puede un cliente agentico distinguir
  * "sin cuota" de "servidor roto", asi que reintenta contra un muro y quema otra cuenta del
  * pool en cada vuelta. Las dos APIs nativas contestan 429 justamente para evitar eso.
+ *
+ * Since Qwen2API-cqe (2026-12-02) the 429 is what the client gets at the END of the road, not at its start.
+ * Until then the intent of the block above was taken to mean: the account is marked, and the client is answered
+ * 429 at once, for the client to stop; the service asked no other account itself. That is what the owner's word
+ * of 02.12 cancels, on one road: an answer read whole on /v1/chat/completions without tools
+ * (chat.js#handleNonStreamResponse). There the quota said by an error frame is switched the way the daily-limit
+ * notice is (utils/whole-answer-retry.js#run): the pair "account + model" is put out of rotation where the frame is
+ * read (noteQuotaFrame), and the request is made again from its start on another account — once per account that
+ * answers with the quota, while one is left for the model. The client gets a 429 when no account is left without a
+ * mark — then the request module's own, with the wait of the soonest mark (request.js#sendChatRequest) —, or where
+ * the switch could not be made: a request bound to the account of its upload with no bytes kept, the ceiling, a
+ * request too old. The 429 still says what it said: the wall is qwen's, and waiting is the only thing that serves.
+ * On every other road the 429 stays the first thing the client sees, the account marked with it: a stream of
+ * /v1/messages switches once inside its stream (anthropic.js#handleAnthropicStream, mid_stream_quota), an agent's
+ * turn switches inside its budget of attempts (openai-agent-runtime.js#runOpenAIAgentTurn), and where none of them
+ * takes the frame the client is answered as it always was.
  */
 const RATE_LIMIT_CODE = 'RateLimited';
 const QUOTA_LIMIT_CODE = 'quota_limit';
@@ -393,6 +410,26 @@ class DailyLimitNoticeError extends UpstreamResponseError {
 }
 
 /**
+ * The quota said by an ERROR FRAME of qwen's answer — the wall of the day's limit by its other word
+ * (Qwen2API-cqe, 2026-12-02): an UpstreamResponseError that isRateLimitError reads as the quota, and that is not
+ * the notice's own error. Seen live on prod, 02.12.2026 07:06:54 UTC, without a stream: chats/new 200, the head of
+ * completions 200 in 713 ms, and in the body an error event with `code: "quota_limit"` and no text — ten such
+ * answers in two hours, all qwen3.7-plus. The old frame is one too: `data.code = 'RateLimited'` with the text of
+ * the limit (21.08.2026), and a frame that names no code and carries the words of the limit (RATE_LIMIT_MESSAGE_RE).
+ * What is not: the notice — a 200 with the limit as its text, which has its switches since Qwen2API-0mj —; a chat
+ * challenge or a captcha, which follow qwen's load and not the account (isWafChallengeError); a refused call, a
+ * failure of the application's own; anything that is not read off a frame.
+ *
+ * What gets the switch for it: the plain answer without a stream of /v1/chat/completions alone
+ * (src/controllers/chat.js#handleNonStreamResponse, src/utils/whole-answer-retry.js). On the other roads the frame
+ * is what it was — the client's 429 with the pair marked, or a switch of the road's own.
+ * @param {unknown} error - Error caught in a handler
+ * @returns {boolean}
+ */
+const isQuotaFrameError = (error) => error instanceof UpstreamResponseError &&
+  !(error instanceof DailyLimitNoticeError) && isRateLimitError(error);
+
+/**
  * Since Qwen2API-jy9 (2026-11-30): the notice's error with the wait of the soonest mark of the model on it.
  *
  * A request is switched from account to account while one is left for the model (utils/whole-answer-retry.js);
@@ -577,6 +614,40 @@ const noteRateLimitedAccount = (error, account, model = null) => {
     // Marcar la cuenta es contabilidad interna: no puede tumbar la respuesta al cliente.
     return false;
   }
+};
+
+/** What the log line of the quota's error frame is found by (Qwen2API-cqe): tools/egress-log-watch.js, tools/prod-host/hour-stats.js. */
+const QUOTA_FRAME_LOG = 'quota_frame';
+
+/**
+ * An answer ended in the quota's error frame (Qwen2API-cqe; isQuotaFrameError): the pair "account + model" goes out
+ * of rotation for as long as the error says — the hours qwen sent, else the rotator's own period
+ * (noteRateLimitedAccount) —, one line is left in the log under a name that does not change (QUOTA_FRAME_LOG), and
+ * the error says the failure was recorded (accountFailureRecorded): the catch that answers it marks nobody again,
+ * and the pair is marked once whatever becomes of the request next — asked again on another account, or answered 429.
+ *
+ * Called where the frame is read, BEFORE the request is asked again. The next send takes an account for the model,
+ * and the rotator passes over the pairs marked for it — the one that gave the frame among them. A mark written
+ * after the switch would come too late for it, and not at all where the switch delivered the answer.
+ *
+ * The code on the line is the frame's own, as the classifier read it: `quota_limit`, `RateLimited`, and the fallback
+ * `upstream_business_error` where the frame was known by its words. It is qwen's word, not the account's, and goes
+ * on the line as a name of a counter can be made of it — letters, digits, `_`, `.` and `-`, nothing else.
+ * @param {unknown} error - The quota's error frame, as the handler caught it
+ * @param {{email?: string}|null} [account] - The account that gave the answer
+ * @param {string|null} [model] - The upstream model of the request (upstreamModelOf)
+ * @returns {boolean} true if the pair was marked
+ */
+const noteQuotaFrame = (error, account, model = null) => {
+  const code = String(error?.code ?? 'unknown').replace(/[^\w.-]/g, '_').slice(0, 64);
+  logger().warn(
+    `Qwen 以错误帧报告额度耗尽 (${QUOTA_FRAME_LOG})：账户 ${account?.email || 'unknown'} 的模型 ${model || '*'}，code ${code}`,
+    'UPSTREAM'
+  );
+  // An error that already says its account was marked marks nobody again — the same account, by the same error.
+  const marked = error?.accountFailureRecorded === true || noteRateLimitedAccount(error, account, model);
+  if (marked) error.accountFailureRecorded = true;
+  return marked;
 };
 
 /**
@@ -793,6 +864,10 @@ module.exports = {
   noteDailyLimitNotice,
   assertAnswerIsNotDailyLimitNotice,
   withQuotaWait,
+  // The quota said by an error frame, switched on the road without a stream (Qwen2API-cqe)
+  QUOTA_FRAME_LOG,
+  isQuotaFrameError,
+  noteQuotaFrame,
   ContextExternalizationError,
   isContextAttachmentError,
   RATE_LIMIT_CODE,

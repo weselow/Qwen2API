@@ -243,6 +243,51 @@ test('hour-stats.js: the uploads-failed line counts the STS token call and the f
     assert.match(run('hour-stats.js', [quiet]), /uploads failed \(Qwen2API-v0t\): the STS token call 0 \| the flow's line 0\n {2}sts failed at: {2}\| flow failed at: \n/)
 })
 
+// Since Qwen2API-cqe (2026-12-02): hour-stats.js has a line of the quota said by an error frame — the daily limit's wall by
+// another word, `quota_limit` under a 200, on the road without a stream of /v1/chat/completions. The lines are the counter's
+// (tools/egress-log-watch.js): the recognition — app.quotaFrame, by the code on the line —, and the whole retry made for it —
+// app.wholeAnswerRetry.quota_frame, a begun line for every switch —, with the delivered line that says how many there were
+// (app.quotaFrameRetry.*). What the app logs is as tests/egress-log-watch.test.js has it.
+
+test('hour-stats.js: the quota-frame line counts the answers that carried the frame — by code — and the switches of the whole retry made for them — with their times', t => {
+    const dir = scratch(t)
+    const at = (second, level, module, message) => `2026-12-02 12:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')} [${level}] [${module}] ${message}`
+    const recognized = (second, account, code) => at(second, 'WARN', 'UPSTREAM', `⚠️ Qwen 以错误帧报告额度耗尽 (quota_frame)：账户 ${account} 的模型 qwen3.7-plus，code ${code}`)
+    const marked = (second, account) => at(second, 'WARN', 'ACCOUNT', `⚠️ 账户 ${account} 模型 qwen3.7-plus 额度已耗尽，该模型暂停轮询 60 分钟`)
+    fs.writeFileSync(path.join(dir, 'worker.masked.log'), '2026-12-02T12:00:00.000Z request POST /egress -> 200 850ms\n')
+    fs.writeFileSync(path.join(dir, 'app.masked.log'), [
+        at(0, 'INFO', 'REQUEST', '🌐 发送聊天请求'),
+        // The fact of 02.12 as Qwen2API-cqe makes of it: the frame on one account, the request asked again on another, delivered.
+        recognized(10, 'one@example.invalid', 'quota_limit'), marked(10, 'one@example.invalid'),
+        at(10, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: quota_frame)'),
+        at(12, 'INFO', 'REQUEST', '📝 非流式整体重试成功 (原因: quota_frame, 1 switch)'),
+        // The old word of the wall, on two accounts of one request: two switches, delivered.
+        recognized(30, 'two@example.invalid', 'RateLimited'), marked(30, 'two@example.invalid'),
+        recognized(31, 'ab***@example.invalid', 'RateLimited'), marked(31, 'ab***@example.invalid'),
+        at(30, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: quota_frame)'),
+        at(31, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: quota_frame)'),
+        at(33, 'INFO', 'REQUEST', '📝 非流式整体重试成功 (原因: quota_frame, 2 switches)'),
+        // The last account: the request asked away from once more, and the request module's own refusal ends it. No delivery.
+        recognized(50, 'cd***@example.invalid', 'quota_limit'), marked(50, 'cd***@example.invalid'),
+        at(50, 'WARN', 'REQUEST', '⚠️ 非流式整体重试 (原因: quota_frame)'),
+        at(50, 'WARN', 'REQUEST', '⚠️ 模型 qwen3.7-plus 的额度在所有可用账户上已用尽，最早 3599 秒后恢复'),
+        // A whole retry of another reason: not this one's.
+        at(70, 'WARN', 'REQUEST', '⚠️ 流式整体重试 (原因: daily_limit_notice)'),
+        at(71, 'INFO', 'REQUEST', '📝 流式整体重试成功 (原因: daily_limit_notice, 1 switch)')
+    ].join('\n') + '\n')
+    const stats = run('hour-stats.js', [dir])
+    assert.match(stats, /quota by an error frame \(Qwen2API-cqe\): answered with it 4 \[\["quota_limit",2\],\["RateLimited",2\]\] \| asked again on another account: begun 4 \(a switch each\), delivered 2; their switches 3 over 2 request\(s\), more than one: 1\n/)
+    assert.match(stats, / {2}answered with it at: 12:00:10 12:00:30 12:00:31 12:00:50 \| delivered at: 12:00:12 12:00:33\n/)
+    // The switches are tallied with the other retries, by their reason; the delivered ones without the count of switches.
+    assert.match(stats, /jk9 retries started: 5 \[\["quota_frame",4\],\["daily_limit_notice",1\]\]/)
+    assert.match(stats, /jk9 retries delivered: 3 \[\["quota_frame",2\],\["daily_limit_notice",1\]\]/)
+    // Nothing of it in the logs: the line is there and says zero.
+    const quiet = scratch(t)
+    fs.writeFileSync(path.join(quiet, 'worker.masked.log'), '2026-12-02T12:00:00.000Z request POST /egress -> 200 850ms\n')
+    fs.writeFileSync(path.join(quiet, 'app.masked.log'), `${at(0, 'INFO', 'REQUEST', '🌐 发送聊天请求')}\n`)
+    assert.match(run('hour-stats.js', [quiet]), /quota by an error frame \(Qwen2API-cqe\): answered with it 0 \[\] \| asked again on another account: begun 0 \(a switch each\), delivered 0; their switches 0 over 0 request\(s\), more than one: 0\n {2}answered with it at: {2}\| delivered at: \n/)
+})
+
 test('hour-stats.js: the chats/new road the whole retry takes, a switch that had nowhere to start, and the retry not made for a client gone — by the counter\'s patterns (Qwen2API-zps)', t => {
     const dir = scratch(t)
     const at = (second, level, module, message) => `2026-12-01 10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')} [${level}] [${module}] ${message}`
