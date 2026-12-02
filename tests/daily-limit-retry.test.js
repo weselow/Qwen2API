@@ -488,7 +488,7 @@ describe('/v1/chat/completions: the notice is held, and the request is asked aga
       accountManager.accountRotator.reset()
       sends = []
       // The second account answers with the old quota frame (tests/upstream-quota-429.test.js): the client gets
-      // the failure of that answer, not an answer.
+      // no answer, and nothing says one was delivered.
       plan(notice(), [frame({ success: false, data: { code: 'RateLimited', details: "You've reached the upper limit for today's usage." } })])
       const lines = await withLogs(async () => {
         const res = stream ? streamRes() : jsonRes()
@@ -498,13 +498,23 @@ describe('/v1/chat/completions: the notice is held, and the request is asked aga
           assert.equal(res.statusCode, 429, 'the failure of the second answer: the old quota frame')
           assert.equal(JSON.parse(res.output).error.type, 'insufficient_quota')
           assert.equal(openaiFrames(res.output).length, 0, 'no answer was delivered')
+          assert.equal(sends.length, 2, 'the notice, the frame: the stream road does not switch the frame')
         } else {
-          assert.equal(res.statusCode, 429, 'the failure of the second answer: the old quota frame')
+          // Since Qwen2API-cqe (2026-12-02) the frame is the notice's wall by another word, and without a stream it is
+          // switched as the notice is: the third request finds no account left in the plan, and its refusal is the client's
+          // 429 — the request module's own, with the wait. The point stands: no answer, and none said as delivered.
+          assert.equal(res.statusCode, 429, 'the refusal of the third request: no account left for the model')
+          assert.equal(res.body.error.type, 'insufficient_quota')
+          assert.equal(String(res.headers['Retry-After']), String(HOUR), 'the refusal carries the wait; the frame alone carries none')
           assert.equal(res.body.choices, undefined, 'no answer was delivered')
+          assert.equal(sends.length, 3, 'the notice, the frame, the refusal')
+          assert.deepEqual(modelsMarked(SECOND.email), [MAX], 'the account of the frame is out of the model too')
         }
       })
       const words = stream ? '流式整体重试' : '非流式整体重试'
       assert.equal(named(lines, `warn REQUEST ${words} (原因: daily_limit_notice)`).length, 1, lines().join('\n'))
+      // Without a stream the frame took a switch of its own since Qwen2API-cqe (tests/quota-frame-retry.test.js); begun, not delivered.
+      assert.equal(named(lines, `warn REQUEST ${words} (原因: quota_frame)`).length, stream ? 0 : 1, lines().join('\n'))
       assert.equal(named(lines, `${words}成功`).length, 0, `said as delivered: ${lines().join(' | ')}`)
     }
   })

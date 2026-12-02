@@ -1319,3 +1319,111 @@ describe('/v1/messages: the notice on the account of the upload', () => {
     })
   }
 })
+
+// ===================================================================================
+// Since Qwen2API-cqe (2026-12-02): the quota said by an error frame — qwen's `quota_limit` under a 200 — is the notice's
+// wall by another word, and on the account of the upload it takes the notice's way: the same pictures uploaded again on
+// the next account for the model, once, and the request made there. On the plain road without a stream alone, where the
+// frame is switched at all (tests/quota-frame-retry.test.js). The upload's lines are the upload switch's, as they are for
+// the notice; which wall the switch was made for, the recognition's line says.
+describe('/v1/chat/completions: the quota said by an error frame on the account of the upload (Qwen2API-cqe)', () => {
+  // The frame as the application read it live on 02.12.2026: an error event with the quota's code and no text.
+  const quota = () => [frame({ error: { code: 'quota_limit' } })]
+  const RECOGNIZED = 'warn UPSTREAM Qwen 以错误帧报告额度耗尽 (quota_frame)：账户 '
+
+  it('without a stream: the picture is uploaded again, the request is made there, and the answer is the client\'s', async () => {
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 200, res.output)
+    assert.equal(res.body.choices[0].message.content, 'pong')
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email, SECOND.email], 'once on each account')
+    assert.equal(uploads[1].content, uploads[0].content, 'the same bytes')
+    assert.equal(sent.length, 2)
+    assert.equal(sent[0].options.currentAccount, FIRST)
+    assert.equal(sent[1].options.currentAccount, SECOND, 'the request is that account\'s now')
+    assert.deepEqual(linksOf(sent[1].body), ['https://files.example.invalid/2.png'], 'the body carries the links of the upload again')
+    assert.deepEqual(modelsMarked(FIRST.email), [MODEL], 'the pair that gave the frame is marked')
+    assert.deepEqual(modelsMarked(SECOND.email), [], 'and the account that answered is not')
+    assert.equal(req.upload_account, SECOND)
+    assert.equal(req.uploads, null, 'the old uploads are let go with the request')
+    assert.equal(named(lines, RECOGNIZED + FIRST.email).length, 1, 'the recognition of the frame, once: ' + lines().join('\n'))
+    assert.equal(named(lines, '(daily_limit_notice)：账户').length, 0, 'no notice was in it')
+    assert.equal(named(lines, REUPLOADED).length, 1, lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 1, lines().join('\n'))
+    assert.equal(named(lines, DELIVERED).length, 1, lines().join('\n'))
+    assert.equal(named(lines, '(原因: quota_frame)').length, 0, 'the upload switch is named as the upload switch is, not as the frame\'s plain switch')
+    assert.equal(lines().filter(line => line.startsWith('error ')).length, 0, lines().join('\n'))
+  })
+
+  it('the second account gives the frame too: one re-ask, then the 429 of the frame — no third request', async () => {
+    noticeThenAnswer(quota, quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.type, 'insufficient_quota')
+    assert.equal(res.body.error.message, 'Qwen 上游返回业务错误', 'the frame\'s own message, as the handler always wrote it')
+    assert.equal(sent.length, 2, 'the upload switch is the request\'s ONE re-ask')
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email, SECOND.email])
+    assert.deepEqual([modelsMarked(FIRST.email), modelsMarked(SECOND.email)], [[MODEL], [MODEL]], 'both pairs are out of the model')
+    assert.equal(named(lines, RECOGNIZED).length, 2, 'each frame is recognized once: ' + lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 1, lines().join('\n'))
+    assert.equal(named(lines, DELIVERED).length, 0, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, 'the 429 of the second frame: the controller\'s own, said with the road\'s word')
+  })
+
+  it('no account left for the model: nothing is uploaded again, and the 429 carries the wait of the soonest mark', async () => {
+    // The other two accounts were put out of the model by other requests: the second ten minutes ago.
+    accountManager.accountRotator.recordQuotaExhausted(SECOND.email, 600, MODEL)
+    accountManager.accountRotator.recordQuotaExhausted(THIRD.email, 1200, MODEL)
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.type, 'insufficient_quota')
+    const retryAfter = Number(res.headers['Retry-After'])
+    assert.ok(retryAfter > 0 && retryAfter <= 600, `the soonest of the marks, not an hour made up: ${retryAfter}`)
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email], 'nothing uploaded again')
+    assert.equal(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: no_account)').length, 1, lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 0, lines().join('\n'))
+    assert.equal(named(lines, RECOGNIZED).length, 1, lines().join('\n'))
+  })
+
+  it('the upload again fails: the frame is the client\'s as it was — 429 with the frame\'s own message, no second request', async () => {
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.type, 'insufficient_quota')
+    assert.equal(res.body.error.message, 'Qwen 上游返回业务错误')
+    assert.equal(res.headers['Retry-After'], undefined, 'the frame said no wait, and none is invented')
+    assert.equal(sent.length, 1)
+    assert.deepEqual(modelsMarked(SECOND.email), [], 'nothing is charged to the account the upload failed on')
+    assert.equal(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length, 1, lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 0)
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1)
+  })
+
+  it('with a stream: the frame is the client\'s 429 as it always was — nothing is uploaded again; the stream road does not switch the frame', async () => {
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture({ stream: true }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(JSON.parse(res.output).error.type, 'insufficient_quota')
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
+    assert.equal(named(lines, RECOGNIZED).length, 0, 'the stream\'s catch knows no recognition of the frame, as before')
+    assert.equal(named(lines, 'daily_limit_reupload').length, 0, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 1, 'said with the stream\'s word')
+    assert.deepEqual(modelsMarked(FIRST.email), [MODEL])
+  })
+})
