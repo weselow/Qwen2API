@@ -514,6 +514,9 @@ test('the shapes it reads are the shapes the code prints', () => {
         [read('src/controllers/chat.js'), "logger.error('OpenAI Agent 回合处理失败', 'AGENT', '', error)"],
         [read('src/controllers/chat.js'), "logger.error('OpenAI 非流式 Agent 回合处理失败', 'AGENT', '', error)"],
         [read('src/controllers/anthropic.js'), "logger.error('Anthropic Messages 处理错误', 'ANTHROPIC', '', error)"],
+        // Since Qwen2API-v0t (2026-12-02): the upload's own error lines the counter counts (app.uploadFailed.*).
+        [read('src/utils/upload.js'), "logger.error(`请求STS Token失败 (重试: ${retryCount})`, 'UPLOAD', '', error)"],
+        [read('src/utils/upload.js'), "logger.error('文件上传流程失败', 'UPLOAD', '', error)"],
         [persistence, 'logger.warn(`v2 会话持久化失败 (${email})——重启后需重新登录`, \'V2SESSION\')'],
         // Since Qwen2API-skb (2026-11-28): the token the account's record was to follow and did not, and the mode the start record names.
         [persistence, 'v2 会话 токен принят в памяти, но не сохранён (${email})——после рестарта нужен повторный вход'],
@@ -791,6 +794,33 @@ test('the upload switch of the daily limit is counted — the pictures uploaded 
         '1 request(s) bound to the account of an upload that kept no pictures: the upload switch of the daily limit was not made',
         '1 upload switch(es) of the daily limit fell under the application: the error is on the lines after'
     ])
+})
+
+test('an upload that failed is counted by its own error lines, and is not an unknown error (Qwen2API-v0t)', () => {
+    // What the app logs when an upload does not go through (src/utils/upload.js): the STS token call that
+    // failed — one line per attempt that failed —, and the flow's line that wraps every failure of an
+    // upload that went out. Where the switch's upload_failed stands in front of them, these are the lines
+    // it points at (Qwen2API-h4n); a plain upload of a request with a picture fails the same way, alone.
+    const report = watch.summarize([
+        appLine(1, 'WARN', 'UPLOAD', '⚠️ 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)'),
+        appLine(1, 'ERROR', 'UPLOAD', '❌ 请求STS Token失败 (重试: 0)'),
+        appLine(1, 'ERROR', 'UPLOAD', '❌ 请求STS Token失败 (重试: 1)'),
+        appLine(1, 'ERROR', 'UPLOAD', '❌ 文件上传流程失败'),
+        appLine(2, 'ERROR', 'UPLOAD', '❌ 请求STS Token失败 (重试: 0)'),
+        appLine(2, 'ERROR', 'UPLOAD', '❌ 文件上传流程失败')
+    ])
+    assert.equal(report.counts.get('app.dailyLimitReupload.notMade.upload_failed'), 1)
+    assert.equal(report.counts.get('app.uploadFailed.stsToken'), 3, 'one line per failed attempt of the token call')
+    assert.equal(report.counts.get('app.uploadFailed.flow'), 2, 'the flow\'s line, once per failed upload')
+    assert.equal(report.counts.get('app.unclassified.ERROR'), undefined)
+    assert.equal(report.unknown.size, 0)
+    const { verdict, why, text } = watch.render(report)
+    assert.match(text, /uploadFailed\.stsToken {2}3/)
+    assert.match(text, /uploadFailed\.flow {2}2/)
+    assert.deepEqual(why, [
+        '5 upload error line(s) of an upload that failed: the reason is on the lines after (the road to the storage, its WAF, or the upload itself)'
+    ])
+    assert.equal(verdict, 'LOOK')
 })
 
 test('a session qwen.ai refuses whatever sign-ins get is counted — the rotator’s mark, and the request asked again from another account — and the complaint of the refusal says what became of the requests (Qwen2API-27f)', () => {

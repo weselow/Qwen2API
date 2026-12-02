@@ -1565,7 +1565,12 @@ const handleChatCompletion = async (req, res) => {
         // The client went away and its request was ended for it (the chat's creation, the
         // attachment of a context, the read): nothing failed, and nobody is left to answer.
         if (isClientGone(error)) return
-        logger.error('聊天处理错误', 'CHAT', '', error)
+        // The line of the road, as the handlers write it (Qwen2API-v0t): a stream's failure is
+        // said with a stream's word, a whole answer's without it. Since Qwen2API-h4n the 429 of
+        // a notice that could not be switched away comes here on both roads (whole-answer-retry
+        // .js#run); said with the stream's word always, it put a road without a stream among the
+        // ones with one, and the counter of the logs read it so. The answer below is not touched.
+        logger.error(stream ? '聊天处理错误' : '非流式聊天处理错误', 'CHAT', '', error)
         // Adjunto de contexto caido con tools: 503 reintentable (gemelo del 529 de
         // anthropic.js). Cualquier otra cosa conserva el 500 de siempre.
         const failure = describeUpstreamFailure(error, 500, 503)

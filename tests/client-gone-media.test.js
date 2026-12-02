@@ -1553,7 +1553,8 @@ describe('a whole answer asked for once more (Qwen2API-jk9): a client that leave
         assert.equal(asked.length, 1, named)
         assert.equal(res.statusCode, 500, `${named}: ${JSON.stringify(res.body)}`)
         // What the controller's catch was handed says what happened: an error that names the call, not undefined.
-        const failure = said.filter(args => args[0] === (surface.name === '/v1/messages' ? 'Anthropic Messages 处理错误' : '聊天处理错误')).at(-1)?.[3]
+        // The catch writes the road's word (Qwen2API-v0t): this request has no stream, so without the stream's word.
+        const failure = said.filter(args => args[0] === (surface.name === '/v1/messages' ? 'Anthropic Messages 处理错误' : '非流式聊天处理错误')).at(-1)?.[3]
         assert.ok(failure instanceof TypeError, `${named}: a TypeError was thrown back, got ${failure}`)
         assert.match(String(failure.message), /sendChatRequest/, named)
       }

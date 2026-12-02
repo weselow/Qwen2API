@@ -214,6 +214,35 @@ test('hour-stats.js: the upload-switch line counts the pictures uploaded again, 
     assert.match(run('hour-stats.js', [quiet]), /daily limit, pictures uploaded again on another account \(Qwen2API-h4n\): re-uploaded 0 \(0 files\) \| the request's whole retry: begun 0, delivered 0 \| not made: nothing kept 0, no account 0, upload failed 0\n {2}re-uploaded at: {2}\| delivered at: \n/)
 })
 
+// Since Qwen2API-v0t (2026-12-02): hour-stats.js has a line of the upload's own error lines (src/utils/upload.js) —
+// what the switch's upload_failed above points at, and what any failed upload is said by. The lines are the counter's
+// (tools/egress-log-watch.js, app.uploadFailed.*). What the app logs is as tests/egress-log-watch.test.js has it.
+
+test('hour-stats.js: the uploads-failed line counts the STS token call and the flow\'s line, each by its own lines — with their times', t => {
+    const dir = scratch(t)
+    const at = (second, level, module, message) => `2026-12-02 11:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')} [${level}] [${module}] ${message}`
+    fs.writeFileSync(path.join(dir, 'worker.masked.log'), '2026-12-02T11:00:00.000Z request POST /egress -> 200 850ms\n')
+    fs.writeFileSync(path.join(dir, 'app.masked.log'), [
+        at(0, 'INFO', 'REQUEST', '🌐 发送聊天请求'),
+        // The switch's upload_failed and the lines it points at: the token call failed twice, and the flow's line says the upload once.
+        at(10, 'WARN', 'UPLOAD', '⚠️ 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)'),
+        at(10, 'ERROR', 'UPLOAD', '❌ 请求STS Token失败 (重试: 0)'),
+        at(10, 'ERROR', 'UPLOAD', '❌ 请求STS Token失败 (重试: 1)'),
+        at(10, 'ERROR', 'UPLOAD', '❌ 文件上传流程失败'),
+        // A plain upload of a request with a picture, failed the same way: the flow's line alone says it whole.
+        at(40, 'ERROR', 'UPLOAD', '❌ 请求STS Token失败 (重试: 0)'),
+        at(40, 'ERROR', 'UPLOAD', '❌ 文件上传流程失败')
+    ].join('\n') + '\n')
+    const stats = run('hour-stats.js', [dir])
+    assert.match(stats, /uploads failed \(Qwen2API-v0t\): the STS token call 3 \| the flow's line 2\n/)
+    assert.match(stats, / {2}sts failed at: 11:00:10 11:00:10 11:00:40 \| flow failed at: 11:00:10 11:00:40\n/)
+    // Nothing of it in the logs: the line is there and says zero.
+    const quiet = scratch(t)
+    fs.writeFileSync(path.join(quiet, 'worker.masked.log'), '2026-12-02T11:00:00.000Z request POST /egress -> 200 850ms\n')
+    fs.writeFileSync(path.join(quiet, 'app.masked.log'), `${at(0, 'INFO', 'REQUEST', '🌐 发送聊天请求')}\n`)
+    assert.match(run('hour-stats.js', [quiet]), /uploads failed \(Qwen2API-v0t\): the STS token call 0 \| the flow's line 0\n {2}sts failed at: {2}\| flow failed at: \n/)
+})
+
 test('hour-stats.js: the chats/new road the whole retry takes, a switch that had nowhere to start, and the retry not made for a client gone — by the counter\'s patterns (Qwen2API-zps)', t => {
     const dir = scratch(t)
     const at = (second, level, module, message) => `2026-12-01 10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')} [${level}] [${module}] ${message}`

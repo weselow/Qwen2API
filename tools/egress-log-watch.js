@@ -174,6 +174,12 @@
  * complained of. The switches the Anthropic stream and the agent runtime make inside
  * their own stream and turn are the lines they always wrote
  * (`app.dailyLimitRetry.stream`, `.agent`), and their lines of delivery.
+ *
+ * Since Qwen2API-v0t (2026-12-02) it knows the upload's own error lines too
+ * (`app.uploadFailed.*`, src/utils/upload.js): the STS token call that failed after
+ * its retries, and the flow's line that wraps every failure of an upload that went
+ * out — which is what the switch's `upload_failed` above points at, and what any
+ * plain upload's failure is said by. They are complained of, by the line.
  */
 
 // Terminal colors, as the logger writes them on a console.
@@ -927,6 +933,17 @@ function readAppLine(report, level, message, at) {
         // The switch fell under the application (src/utils/whole-answer-retry.js#run): the error is on the lines after,
         // and the client got the notice's 429, as before the switch existed. Complained of when the feed is over.
         bump(report, 'app.dailyLimitReupload.error')
+    } else if (/^请求STS Token失败 \(重试: \d+\)$/.test(message)) {
+        // The upload's own error lines (src/utils/upload.js; Qwen2API-v0t, 2026-12-02): the STS token call that
+        // failed — one line per attempt that failed, the retry's number on it. Counted, and not left among the
+        // unknown errors: a failed upload is the road to qwen.ai's storage saying no (a proxy, the WAF), and the
+        // reason is on the lines after — where the switch was not made for the upload's sake
+        // (app.dailyLimitReupload.notMade.upload_failed), these are the lines it points at.
+        bump(report, 'app.uploadFailed.stsToken')
+    } else if (message === '文件上传流程失败') {
+        // The flow's own line, which wraps every failure of an upload that went out — the STS token's among
+        // them: one failed upload is said here twice, by its step and by its flow. Counted with the other's.
+        bump(report, 'app.uploadFailed.flow')
     } else if (message.includes(' 的额度在所有可用账户上已用尽，最早 ')) {
         // Every account with a valid token is out of the request's model (Qwen2API-0mj; src/utils/request.js
         // #sendChatRequest): the client got a 429 with the wait of the soonest mark. Counted, and no complaint
@@ -1122,6 +1139,13 @@ function complaints(report) {
     if (unkept) why.push(`${unkept} request(s) bound to the account of an upload that kept no pictures: the upload switch of the daily limit was not made`)
     if (count('app.dailyLimitReupload.error')) {
         why.push(`${count('app.dailyLimitReupload.error')} upload switch(es) of the daily limit fell under the application: the error is on the lines after`)
+    }
+    // Since Qwen2API-v0t (2026-12-02): the upload's own error lines (src/utils/upload.js,
+    // app.uploadFailed.*) — an upload that did not go through, by its step and by its flow. Where the
+    // switch's upload_failed stands in front of them, these are the lines it points at: the reason is
+    // on the lines after. Said by the line, as a failed upload may write several.
+    if (total(report, 'app.uploadFailed.')) {
+        why.push(`${total(report, 'app.uploadFailed.')} upload error line(s) of an upload that failed: the reason is on the lines after (the road to the storage, its WAF, or the upload itself)`)
     }
     // The worker's own answer to an egress call that was not a success. The app's
     // line says which code when the app's log is in the feed; the worker's alone still says it happened.
