@@ -150,6 +150,30 @@ test('/api/accountStats: the statuses carry quotaCooldowns and cooldownReason', 
     assert.equal(active.status.cooldownReason, null)
 })
 
+test('/api/keyClients: every key with its clients since a start, the rejected apart', async () => {
+    await start()
+    const answer = await ask(port, 'GET', '/api/keyClients')
+    assert.equal(answer.code, 200)
+    const body = JSON.parse(answer.text)
+    assert.equal(typeof body.since, 'number', 'the page says from when it counts')
+    assert.ok(Array.isArray(body.keys) && body.keys.length >= 2, 'several keys, used or not')
+    for (const entry of body.keys) {
+        assert.ok(typeof entry.key === 'string' && entry.key !== '', 'a key of its own')
+        assert.equal(typeof entry.isAdmin, 'boolean', 'isAdmin said for every key')
+        assert.ok(Array.isArray(entry.clients), `the clients of ${entry.key} are an array, an unused key included`)
+        for (const client of entry.clients) {
+            for (const field of ['ip', 'requests', 'firstSeen', 'lastSeen']) {
+                assert.ok(field in client, `the field ${field} of a client is in place`)
+            }
+        }
+    }
+    const admin = body.keys.find(entry => entry.isAdmin === true)
+    assert.ok(admin && admin.clients.length > 0, 'the admin key has clients to show')
+    assert.ok(body.keys.some(entry => entry.clients.length === 0), 'a key nobody used is in the list too')
+    assert.ok(Array.isArray(body.rejected.clients) && body.rejected.clients.length > 0, 'the knocking without a key, apart')
+    for (const client of body.rejected.clients) assert.ok('ip' in client && 'requests' in client, 'a rejected client is an address with requests')
+})
+
 test('an unknown path falls back to index.html, deep ones included', async () => {
     await start()
     for (const where of ['/some/unknown/route', '/auth/extra/deep']) {

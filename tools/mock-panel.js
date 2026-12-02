@@ -4,9 +4,12 @@
 // GET /api/getAllAccounts — five accounts; GET /api/accountStats — the statuses with the marks of
 // the quota (two on one account, '*', a short one that lives 12 s from the first reading, to be
 // seen going with the tick; a cooldown «failures» without marks; an active one; a mark whose time
-// is up is not sent — the way the rotator's quotaCooldownsOf reads them); everything else under
+// is up is not sent — the way the rotator's quotaCooldownsOf reads them); GET /api/keyClients —
+// the addresses of the clients of every key since the start, the form src/routes/settings.js
+// answers, what the page /clients reads (Qwen2API-34s); everything else under
 // /api and /v1 → { success: true, data: null }. Listens on 127.0.0.1 only; answers no one else.
-// (Qwen2API-8p5; from the volatile C:\temp\b0d-visual\mock.js of session b0d, as it stood.)
+// (Qwen2API-8p5; from the volatile C:\temp\b0d-visual\mock.js of session b0d, as it stood —
+// GET /api/keyClients is from the scratch of 34s, C:\temp\34s\mock.js, its report() as it stood.)
 // usage: node tools/mock-panel.js <dist directory> [<port>] — the port defaults to 6870;
 //        the key and the locale go to localStorage from a page of the same origin (/favicon.svg).
 const http = require('node:http')
@@ -31,6 +34,26 @@ const accounts = [
   { email: 'active@example.com', marks: () => [] }
 ]
 
+const seen = (ip, requests, firstAgoMs, lastAgoMs) => ({ ip, requests, firstSeen: t0 - firstAgoMs, lastSeen: t0 - lastAgoMs })
+
+// What a day of prod looks like from the outside: the owner's browser by far the most, two clients of the
+// network, one that came once long ago, a key nobody used, and a few knocking without a key. The addresses
+// are documentation ones (RFC 5737): the repository's guard refuses private ranges in its tracked files.
+const report = () => ({
+  since: t0 - 26 * 60 * min,
+  keys: [
+    { key: 'sk-admin-0123456789abcdef0123456789abcdef', isAdmin: true, clients: [
+      seen('192.0.2.166', 1420, 26 * 60 * min, 0),
+      seen('192.0.2.211', 88, 25 * 60 * min, 3 * min),
+      seen('2001:db8::1', 2, 20 * 60 * min, 190 * min),
+      seen('203.0.113.4', 1, 9 * 60 * min, 9 * 60 * min)
+    ] },
+    { key: 'sk-regular-fedcba9876543210fedcba9876543210', isAdmin: false, clients: [seen('192.0.2.208', 512, 24 * 60 * min, 20 * 1000)] },
+    { key: 'sk-regular-00000000000000000000000000000000', isAdmin: false, clients: [] }
+  ],
+  rejected: { clients: [seen('192.0.2.99', 3, 40 * min, 2 * min), seen('198.51.100.7', 1, 3 * 60 * min, 3 * 60 * min)] }
+})
+
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json' }
 
 const json = (res, body) => {
@@ -41,6 +64,7 @@ const json = (res, body) => {
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   if (url.pathname === '/verify') return json(res, { status: 200, isAdmin: true })
+  if (url.pathname === '/api/keyClients') return json(res, report())
   if (url.pathname === '/api/getAllAccounts') {
     return json(res, {
       total: accounts.length,
