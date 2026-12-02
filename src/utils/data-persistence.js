@@ -526,6 +526,10 @@ class DataPersistence {
       if (accountData.stats !== undefined) merged.stats = accountData.stats
       if (accountData.statsHistory !== undefined) merged.statsHistory = accountData.statsHistory
       if (accountData.fingerprint !== undefined) merged.fingerprint = accountData.fingerprint
+      // Since Qwen2API-lgm: the quota marks "account + model" in force, [{ model, cooldownEndsAt }] — written as
+      // they change (account.js#_writeQuotaMarks), read at a load (account-rotator.js#restoreQuotaMarks). `[]`
+      // is no mark; not sent, the marks on record stay — a save of a token or of stats is no word about them.
+      if (accountData.quotaCooldowns !== undefined) merged.quotaCooldowns = accountData.quotaCooldowns
 
       if (existingIndex !== -1) {
         data.accounts[existingIndex] = merged
@@ -573,7 +577,10 @@ class DataPersistence {
           proxy: account.proxy ?? null,
           stats: account.stats ?? undefined,
           statsHistory: account.statsHistory ?? undefined,
-          fingerprint: account.fingerprint ?? undefined
+          fingerprint: account.fingerprint ?? undefined,
+          // Since Qwen2API-lgm: as the caller says — the daily reset gives each record the marks in force
+          // (account.js#_resetDailyCounters); a snapshot without the field leaves none on the record.
+          quotaCooldowns: account.quotaCooldowns ?? undefined
         })
       }
       data.accounts = [...merged.values()]

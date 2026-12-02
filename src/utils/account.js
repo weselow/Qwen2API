@@ -85,6 +85,17 @@ const _getTodayKey = () => _formatDateKey(0)
 const _getYesterdayKey = () => _formatDateKey(-1)
 const _dateKeyDaysAgo = (n) => _formatDateKey(-n)
 
+/**
+ * A moment in ms as HH:MM UTC, for a line (Qwen2API-lgm). A moment no Date holds — ms beyond its ±8.64e15 —
+ * is said as the number it is: a mark's length has no ceiling upstream (rateLimitRetryAfterSeconds), so a
+ * record can hold such an end, and the line is written all the same.
+ * @param {number} ms - 毫秒时间戳
+ * @returns {string}
+ */
+const utcClock = (ms) => Math.abs(ms) <= 8.64e15
+    ? `${new Date(ms).toISOString().slice(11, 16)} UTC`
+    : `${ms} ms`
+
 const _hasNonZeroStats = (stats) => {
     if (!stats || typeof stats !== 'object') return false
     const c = stats.chat || {}
@@ -123,7 +134,7 @@ class Account {
         // 初始化各个管理器
         this.dataPersistence = new DataPersistence()
         this.tokenManager = new TokenManager()
-        this.accountRotator = new AccountRotator(token => Boolean(this.tokenManager.validateToken(token)))
+        this.accountRotator = this._newRotator()
 
         // 账户数据
         this._accountMutationQueues = new Map()
@@ -143,6 +154,19 @@ class Account {
 
         // Keep the init promise so debug methods can await readiness
         this._initPromise = this._initialize()
+    }
+
+    /**
+     * The rotator as the manager keeps it (Qwen2API-lgm): the token check, and the word of every change of an
+     * account's quota marks — the record of the account follows it (_writeQuotaMarks). Made in one place: the
+     * constructor, and whoever gives the manager a rotator as a start does — a test that stands for a restart.
+     * @returns {AccountRotator}
+     * @private
+     */
+    _newRotator() {
+        const rotator = new AccountRotator(token => Boolean(this.tokenManager.validateToken(token)))
+        rotator.onQuotaMarksChange = email => this._writeQuotaMarks(email)
+        return rotator
     }
 
     /**
@@ -226,6 +250,9 @@ class Account {
             // 更新账户轮询器
             this.accountRotator.setAccounts(this.accountTokens)
 
+            // Since Qwen2API-lgm: what the records kept of the quota marks goes back into the rotator
+            this._restoreQuotaMarks()
+
             // 初始化 CLI 账户（后台执行，不阻塞 chat-flow init）
             // 为所有账户启动 CLI 初始化，确保没有 CLI 额度的账号被正确标记为 unsupported
             if (this.accountTokens.length > 0) {
@@ -258,6 +285,90 @@ class Account {
             this.accountTokens = []
             this.accountRotator.setAccounts(this.accountTokens)
             throw error
+        }
+    }
+
+    /**
+     * Since Qwen2API-lgm (2026-12-02): the quota marks the records kept — `quotaCooldowns` of each account, as
+     * _writeQuotaMarks writes it — go back into the rotator as the accounts are loaded. They lived in memory
+     * alone before: a restart of the app in the hour of a model's day's limit cost the first request of that
+     * model a chats/new and a switch on each account once more, until the pairs were marked again.
+     *
+     * What comes back is the rotator's to keep (account-rotator.js#restoreQuotaMarks): a mark that is over
+     * is not brought back, an entry that is no mark is skipped — with a line, for a record that says what it
+     * should not is worth a look —, and the load goes on whatever a record holds: each account's restore is
+     * guarded on its own (_restoreQuotaMarksOf), so a record costs an account its marks at the worst, and
+     * never the app its accounts. The field leaves the account object here: from now on the rotator is the
+     * one place the marks are read from, and the record is written from it (_writeQuotaMarks, and the daily
+     * batch of _resetDailyCounters). Nothing is written at a load: what the record still holds of a mark
+     * that is over is skipped again at the next start, and goes from the record at the next change of the
+     * account's marks.
+     * @private
+     */
+    _restoreQuotaMarks() {
+        for (const account of this.accountTokens) {
+            // The field leaves the account object whatever its form: from now on the rotator is the one place
+            // the marks are read from, and the record is written from it.
+            const kept = account.quotaCooldowns
+            delete account.quotaCooldowns
+            try {
+                this._restoreQuotaMarksOf(account.email, kept)
+            } catch (error) {
+                // The last guard of the load: an account is loaded with its marks or without them — never not at all.
+                // The rotator's restore throws on nothing a record can hold; should it ever, the cost of this
+                // line is one account without its marks, and the cost without it every account of the app.
+                logger.error(`账户 ${account.email} 的额度耗尽标记未能恢复，账户照常加载`, 'ACCOUNT', '', error)
+            }
+        }
+    }
+
+    /**
+     * One account's part of _restoreQuotaMarks: what its record kept goes into the rotator, and is said —
+     * a mark that is over in silence, an entry of another form with a line, and the marks that came back
+     * with one line of their own: the models, and the soonest of their ends as HH:MM UTC.
+     * @param {string} email - 邮箱地址
+     * @param {*} kept - `quotaCooldowns` of the account's record
+     * @private
+     */
+    _restoreQuotaMarksOf(email, kept) {
+        const { restored, skipped } = this.accountRotator.restoreQuotaMarks(email, kept)
+        if (skipped > 0) {
+            logger.warn(`账户 ${email} 的记录里有 ${skipped} 项不是应有形式的额度耗尽标记，已跳过`, 'ACCOUNT')
+        }
+        if (restored.length === 0) return
+        const soonest = Math.min(...restored.map(mark => mark.cooldownEndsAt))
+        logger.info(
+            `账户 ${email} 恢复 ${restored.length} 个未到期的额度耗尽标记（${restored.map(mark => mark.model).join(', ')}），` +
+            `最早 ${utcClock(soonest)} 结束`,
+            'ACCOUNT'
+        )
+    }
+
+    /**
+     * Since Qwen2API-lgm (2026-12-02): the quota marks of an account changed in the rotator — one was set,
+     * one ended —, and its record follows: `quotaCooldowns` is written as the rotator keeps the marks now
+     * (account-rotator.js#quotaCooldownsOf; `[]` when the last one ended), that the next start finds them
+     * (_restoreQuotaMarks).
+     *
+     * Told by the rotator in the middle of a request's handling (recordAccountQuotaExhausted is called from
+     * the catch that answers the client) and in the middle of a reading (getStats, of every poll of the
+     * panel): nothing is waited for here, and nothing of it can fail the caller — a write that fails leaves a
+     * line, and the mark is in force all the same; its record catches up at the next change, and without it
+     * the mark is lost at the next start, as every mark was before. An account the manager does not hold is
+     * not written: there is no record of it to follow. DATA_SAVE_MODE=none keeps no records: nothing is written.
+     * @param {string} email - 邮箱地址
+     * @private
+     */
+    _writeQuotaMarks(email) {
+        if (config.dataSaveMode === 'none') return
+        try {
+            if (!this.accountTokens.some(account => account.email === email)) return
+            const quotaCooldowns = this.accountRotator.quotaCooldownsOf(email)
+            this.dataPersistence.saveAccount(email, { quotaCooldowns }).catch(error => {
+                logger.error(`账户 ${email} 的额度耗尽标记写入记录失败`, 'ACCOUNT', '', error)
+            })
+        } catch (error) {
+            logger.error(`账户 ${email} 的额度耗尽标记写入记录失败`, 'ACCOUNT', '', error)
         }
     }
 
@@ -444,8 +555,15 @@ class Account {
 
         // Single batch save. In file mode — one data.json rewrite; in redis
         // mode — sequential HSETs (the saveAccountStats debounce is not used).
+        // Since Qwen2API-lgm: the batch replaces each record whole, so each takes the quota marks in force as
+        // the rotator keeps them now — without them a mark set at 23:30, in force until 00:30, would be off
+        // the record at midnight and gone at the next start. None in force: the field is left out.
+        const withMarks = this.accountTokens.map(account => {
+            const quotaCooldowns = this.accountRotator.quotaCooldownsOf(account.email)
+            return quotaCooldowns.length > 0 ? { ...account, quotaCooldowns } : account
+        })
         try {
-            await this.dataPersistence.saveAllAccounts(this.accountTokens)
+            await this.dataPersistence.saveAllAccounts(withMarks)
         } catch (error) {
             logger.error('每日重置后 persist 失败', 'ACCOUNT', '', error)
         }
@@ -935,6 +1053,8 @@ class Account {
      * @param {string|null} [model] - The upstream model the limit was hit for, as the request body
      *   names it. Since Qwen2API-0mj (2026-11-30) the mark is for "account + model"; without a
      *   model the whole account is marked, as before.
+     * Since Qwen2API-lgm the record of the account follows the mark, unwaited (_writeQuotaMarks): what the
+     * next start restores.
      */
     recordAccountQuotaExhausted(email, retryAfterSeconds = null, model = null) {
         this.accountRotator.recordQuotaExhausted(email, retryAfterSeconds, model)

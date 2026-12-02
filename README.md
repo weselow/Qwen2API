@@ -62,6 +62,9 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
       "password": "...",
       "token": "...",
       "expires": 1234567890,
+      "quotaCooldowns": [
+        { "model": "qwen3.8-max", "cooldownEndsAt": 1767229200000 }
+      ],
       "proxy": "http://10.0.0.1:8080"
     }
   ]
@@ -69,6 +72,8 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
 ```
 
 `proxy` 字段为 `null` 或缺失时，账号回退到全局 `PROXY_URL`（若配置）。
+
+`quotaCooldowns`（可选，由服务自动维护，无需手动编辑）是「账号 + 模型」的额度耗尽标记：`model` 为上游模型名（`*` 表示整个账号），`cooldownEndsAt` 为解禁时刻（毫秒时间戳）。标记变化时写入；服务启动时恢复其中未到期的标记，已过期的条目被跳过。
 
 > ⚠️ **注意：** 接口返回的代理 URL 不做脱敏处理。本项目假设运行在受信任的本地或私有网络环境中，由单一管理员使用。
 

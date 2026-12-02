@@ -21,6 +21,16 @@ const quotaModelKey = (model) => {
   return name || ALL_MODELS
 }
 
+// The quota marks of an account as its record keeps them (Qwen2API-lgm), and as /api/accountStats tells them
+// (getStats): a list of { model, cooldownEndsAt } — the model a mark is for ('*' — the whole account) and
+// when it ends, in ms. The form of a mark of a record is judged by isQuotaMarkRecord; read back by
+// restoreQuotaMarks, which skips what is not one.
+const quotaMarksToList = marks => [...marks].map(([model, until]) => ({ model, cooldownEndsAt: until }))
+const isQuotaMarkRecord = (mark) =>
+  Boolean(mark) && typeof mark === 'object' && !Array.isArray(mark) &&
+  typeof mark.model === 'string' && mark.model.trim() !== '' &&
+  typeof mark.cooldownEndsAt === 'number' && Number.isFinite(mark.cooldownEndsAt)
+
 class AccountRotator {
   constructor(isTokenValid = token => Boolean(token)) {
     this.isTokenValid = isTokenValid
@@ -59,6 +69,14 @@ class AccountRotator {
     // retry answers from another account, and no password: a probe's recovery reloads the page and signs
     // in by no password (v2-session-persistence.js#renew).
     this.sessionProbeEveryMs = SESSION_PROBE_EVERY_MS
+    // Since Qwen2API-lgm (2026-12-02): told, with the account's email, as the quota marks of that account
+    // change while it is in the list — one is set (recordQuotaExhausted), one ends by its time
+    // (_quotaMarksInForce). What the marks are by then is read back with quotaCooldownsOf: the account
+    // manager writes the record of the account from it, and the next start restores them
+    // (restoreQuotaMarks). Not told: an account that left the list (its record is not the app's to write
+    // any more, _cleanupRecords) and reset() — the app is stopping, and the marks on record are what
+    // the next start finds. Null: nobody is told — a rotator of its own keeps its marks in memory, as before.
+    this.onQuotaMarksChange = null
   }
 
   /**
@@ -204,6 +222,7 @@ class AccountRotator {
    * @param {string|null} [model] - The upstream model the limit was hit for, as the request body names
    *   it. Since Qwen2API-0mj (2026-11-30) the mark is for the pair "account + model": the account's
    *   other models stay in rotation. Without a model the whole account is marked, as before.
+   * Since Qwen2API-lgm the record of the account follows the mark: onQuotaMarksChange is told as it is set.
    */
   recordQuotaExhausted(email, retryAfterSeconds = null, model = null) {
     if (!email) return
@@ -222,6 +241,7 @@ class AccountRotator {
         : `账户 ${email} 模型 ${key} 额度已耗尽，该模型暂停轮询 ${Math.round(waitMs / 60000)} 分钟`,
       'ACCOUNT'
     )
+    this.onQuotaMarksChange?.(email)
   }
 
   /**
@@ -308,7 +328,8 @@ class AccountRotator {
 
   /**
    * The quota marks of an account that are in force now, as a Map model -> timestamp; null when it
-   * has none. A mark whose time is up is dropped here — the only place a mark ends (see resetFailures).
+   * has none. A mark whose time is up is dropped here — the only place a mark ends (see resetFailures) —
+   * and onQuotaMarksChange is told of it (Qwen2API-lgm): the record of the account follows.
    * @param {string} email - 邮箱地址
    * @returns {Map<string, number>|null}
    * @private
@@ -317,14 +338,81 @@ class AccountRotator {
     const marks = this.quotaCooldownUntil.get(email)
     if (!marks) return null
     const now = Date.now()
+    let ended = false
     for (const [key, until] of marks) {
-      if (now >= until) marks.delete(key)
+      if (now >= until) {
+        marks.delete(key)
+        ended = true
+      }
     }
-    if (marks.size === 0) {
-      this.quotaCooldownUntil.delete(email)
-      return null
+    if (marks.size === 0) this.quotaCooldownUntil.delete(email)
+    // After the loop and with the records as they stand: who is told reads the marks back as they are now.
+    if (ended) this.onQuotaMarksChange?.(email)
+    return marks.size === 0 ? null : marks
+  }
+
+  /**
+   * The quota marks of an account in force now, in the form its record keeps them (Qwen2API-lgm): a list of
+   * { model, cooldownEndsAt } — '*' the whole account —, `[]` without one. A mark whose time is up ends
+   * here, as in every reading of the marks (_quotaMarksInForce). The inverse of restoreQuotaMarks.
+   * @param {string} email - 邮箱地址
+   * @returns {Array<{model: string, cooldownEndsAt: number}>}
+   */
+  quotaCooldownsOf(email) {
+    const marks = this._quotaMarksInForce(email)
+    return marks ? quotaMarksToList(marks) : []
+  }
+
+  /**
+   * Since Qwen2API-lgm (2026-12-02): the quota marks the record of an account kept — `quotaCooldowns`, as
+   * quotaCooldownsOf writes it — go back into rotation as the account is loaded. Before it they lived in
+   * memory alone: after a restart of the app every mark was gone, and the first request of a model whose
+   * day's limit was met met the notice on each account once more — on prod 02.12.2026, 16 accounts, two
+   * switches and 2.5 minutes before the third answered.
+   *
+   * What comes back is what a live mark is: the account is out of its model until the time the RECORD names —
+   * not an hour from now —, and the mark ends by that time as any other does.
+   *   - a mark whose end is past is not restored (nothing is carried that is over);
+   *   - a list that is no list, an entry that is no mark of that form (isQuotaMarkRecord) — no model, a blank
+   *     one, an end that is no number — is skipped: the record is not trusted further than its form goes,
+   *     and a load is never broken by what a record says of its marks.
+   * The model is taken as quotaModelKey takes it — trimmed, lower case; '*' is the whole account.
+   * Told to nobody (onQuotaMarksChange): nothing changed in force, and the record is where it came from.
+   * Throws on nothing a record can hold: an account is loaded with its marks or without them, never not at all.
+   * @param {string} email - 邮箱地址
+   * @param {*} marks - `quotaCooldowns` of the account's record: whatever it holds
+   * @returns {{restored: Array<{model: string, cooldownEndsAt: number}>, ended: number, skipped: number}} The
+   *   marks that came back, in the form of the record — one a model, the last of its entries; how many were
+   *   over; and how many entries were no mark of the form — 1 for a list that is no list
+   */
+  restoreQuotaMarks(email, marks) {
+    const count = { restored: [], ended: 0, skipped: 0 }
+    if (!email || marks === null || marks === undefined) return count
+    if (!Array.isArray(marks)) {
+      count.skipped = 1
+      return count
     }
-    return marks
+    const now = Date.now()
+    // What came back, model -> end, as it will stand: of two entries of one model the last is kept.
+    const back = new Map()
+    for (const mark of marks) {
+      if (!isQuotaMarkRecord(mark)) {
+        count.skipped += 1
+        continue
+      }
+      if (mark.cooldownEndsAt <= now) {
+        count.ended += 1
+        continue
+      }
+      back.set(quotaModelKey(mark.model), mark.cooldownEndsAt)
+    }
+    if (back.size > 0) {
+      if (!this.quotaCooldownUntil.has(email)) this.quotaCooldownUntil.set(email, new Map())
+      const inForce = this.quotaCooldownUntil.get(email)
+      for (const [model, until] of back) inForce.set(model, until)
+    }
+    count.restored = quotaMarksToList(back)
+    return count
   }
 
   /**
@@ -370,9 +458,7 @@ class AccountRotator {
         lastErrorCode: this.lastErrorCode.get(email) || null,
         cooldownEndsAt: cooldownStart ? cooldownStart + this.cooldownPeriod : null,
         quotaCooldownEndsAt: quotaEnds.length > 0 ? Math.max(...quotaEnds) : null,
-        quotaCooldowns: quotaMarks
-          ? [...quotaMarks].map(([model, until]) => ({ model, cooldownEndsAt: until }))
-          : [],
+        quotaCooldowns: quotaMarks ? quotaMarksToList(quotaMarks) : [],
         // Since Qwen2API-27f: when the mark of a refused session ends, null without one (sessionRefusedUntil).
         sessionCooldownEndsAt: this.sessionRefusedUntil(email)
       }
@@ -528,6 +614,9 @@ class AccountRotator {
 
   /**
    * 重置所有统计数据
+   * The quota marks go from memory with the rest — and the record of each account keeps its own: nobody is
+   * told (onQuotaMarksChange), for this is the app stopping, and the marks on record are what the next start
+   * restores (Qwen2API-lgm).
    */
   reset() {
     this.currentIndex = 0
