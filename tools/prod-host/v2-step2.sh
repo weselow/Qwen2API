@@ -14,10 +14,15 @@ TAG=${1:?full image tag}
 Q=$(docker ps --format '{{.Names}}' | grep "$S" | grep -v -E 'signin-worker|dnsproxy')
 W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
 date -u +%FT%TZ
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line of the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended
+# in half of it. The one cut of this script, the end of the mask, goes through cutc: characters, by a UTF-8 locale,
+# in GNU sed — which the tests of the repository run in the gate's container and in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 mask() {
   sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/[A-Za-z0-9+\/]{80,}/{redacted}/g' \
   | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' \
-  | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-400
+  | sed -E 's/\x1b\[[0-9;]*m//g' | cutc 400
 }
 echo "=== 1. the runbook's own check"
 bash /root/v2-verify.sh "$TAG" 2>&1 | mask

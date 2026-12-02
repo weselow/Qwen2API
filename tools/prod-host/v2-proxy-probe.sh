@@ -31,6 +31,12 @@ LINE=$(tr -d '\r' < "$CREDS" | awk -F '\t' -v n="$N" 'NR == n { print; exit }')
 HOST=$(printf '%s' "$LINE" | awk -F '\t' '{ print $3 }' | sed -E 's#^[a-z0-9]+://([^@]*@)?##')
 echo "probe: anonymous page load of chat.qwen.ai/auth through $HOST (empty temporary profile, nothing typed)"
 
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line over the byte of the cut ended in half of its last sign. What the probe prints — the
+# title and the text of the page, with the errors of node and of the browser — is cut by cutc: characters, by
+# a UTF-8 locale, in GNU sed — which the tests of the repository run in the gate's container and in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
+
 JS=$(cat <<'JS'
 (async () => {
   const fs = require("node:fs")
@@ -109,5 +115,5 @@ JS
 )
 printf '%s\n' "$LINE" | docker exec -i -e NODE_PATH=/app/node_modules "$W" node -e "$JS" 2>&1 \
   | sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/[A-Za-z0-9+\/]{80,}/{redacted}/g' \
-  | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/' | cut -c1-400
+  | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/' | cutc 400
 echo "chromium processes in the worker after the probe: $(docker exec "$W" sh -c 'ls -l /proc/*/exe 2>/dev/null | grep -i -c chrom')"

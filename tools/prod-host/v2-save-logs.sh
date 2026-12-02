@@ -23,8 +23,16 @@ docker logs "$W" > "$OUT/worker.log" 2>&1
 docker logs "$Q" > "$OUT/app.log" 2>&1
 sed -E 's/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' "$OUT/worker.log" > "$OUT/worker.masked.log"
 sed -E 's/\x1b\[[0-9;]*m//g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' "$OUT/app.log" > "$OUT/app.masked.log"
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line of the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended
+# in half of it. The first and the last line of the two logs go through cutc: characters, by a UTF-8 locale, in
+# GNU sed — which the tests of the repository run in the gate's container and in Git Bash. The tag of the images
+# and the sums stay by bytes: what they read is ASCII.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
+# The tag of an image is ASCII: cut -c counts characters here as it counts bytes.
 echo "container images: app $(docker inspect --format '{{.Config.Image}}' "$Q" | sed 's/.*://' | cut -c1-7), worker $(docker inspect --format '{{.Config.Image}}' "$W" | sed 's/.*://' | cut -c1-7)"
 for f in worker.log app.log worker.masked.log app.masked.log; do echo "$f: $(wc -l < "$OUT/$f") lines, $(wc -c < "$OUT/$f") bytes"; done
-echo "first worker line: $(head -n 1 "$OUT/worker.log" | cut -c1-60) | last: $(tail -n 1 "$OUT/worker.log" | cut -c1-60)"
-echo "first app line: $(head -n 1 "$OUT/app.log" | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-40) | last: $(tail -n 1 "$OUT/app.log" | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-40)"
+echo "first worker line: $(head -n 1 "$OUT/worker.log" | cutc 60) | last: $(tail -n 1 "$OUT/worker.log" | cutc 60)"
+echo "first app line: $(head -n 1 "$OUT/app.log" | sed -E 's/\x1b\[[0-9;]*m//g' | cutc 40) | last: $(tail -n 1 "$OUT/app.log" | sed -E 's/\x1b\[[0-9;]*m//g' | cutc 40)"
+# The sum of sha256sum and the names of the two files are ASCII: cut -c counts characters here as it counts bytes.
 cd "$OUT" && sha256sum worker.log app.log | cut -c1-16,65-

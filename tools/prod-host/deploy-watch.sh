@@ -42,6 +42,11 @@ if [ -z "$UUID" ]; then
 fi
 
 PICK='(.logs | if type == "string" then fromjson else . end)[]? | select((.output // .command // "") | test("ARG declarations|Build step skipped|No build-time variables|Pulling & building|Creating .env|Pulling image-based|Removing old containers|Starting new application|New container started|Gracefully shutting|Building image|rolling back|Rollback|ERROR|rror:|failed|FAILED| CACHED| DONE")) | ((.timestamp // "") | tostring) + " " + ((.output // .command // "") | gsub("\\u001b\\[[0-9;]*m"; "") | .[0:120])'
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh): a line of
+# the deployment's log with a Cyrillic letter or a Chinese character over the byte of the cut ended in half of it.
+# The one cut of this script goes through cutc: characters, by a UTF-8 locale, in GNU sed — the same in Git Bash,
+# where this script runs, and in the gate's container, checked in both.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 shown=0
 start=$(date +%s)
 echo "following $UUID from $(date -u +%FT%TZ)"
@@ -50,7 +55,7 @@ while :; do
   status=$(jq -r '.status // "-"' "$OUT/deploy.json" 2>/dev/null)
   jq -r "$PICK" "$OUT/deploy.json" 2>/dev/null | tr -d '\r' > "$OUT/phases.txt"
   total=$(wc -l < "$OUT/phases.txt")
-  if [ "$total" -gt "$shown" ]; then tail -n +$((shown + 1)) "$OUT/phases.txt" | head -n 400 | cut -c1-170; shown=$total; fi
+  if [ "$total" -gt "$shown" ]; then tail -n +$((shown + 1)) "$OUT/phases.txt" | head -n 400 | cutc 170; shown=$total; fi
   case "$status" in
     finished|failed|cancelled-by-user)
       echo "DEPLOYMENT $status | $(date -u +%FT%TZ) | watched $(( $(date +%s) - start )) s | phase lines $total"
