@@ -16,6 +16,7 @@ set -u
 S=m04skwsg8kck8ckwkc04ssss
 WANT=${1:?expected image tag}
 date -u +%FT%TZ
+# docker ps names a container, its image and its status in ASCII: cut -c counts characters here as it counts bytes.
 docker ps --format '{{.Names}} | {{.Image}} | {{.Status}}' | grep "$S" | sed -E 's/m04skwsg8kck8ckwkc04ssss_?//' | cut -c1-130
 Q=$(docker ps --format '{{.Names}}' | grep "$S" | grep -v -E 'signin-worker|dnsproxy')
 W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
@@ -27,7 +28,12 @@ docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=
 echo "transport flags the app started with: $(docker exec "$Q" bun -e 'console.log(process.env.CHAT_CREATION_TRANSPORT, process.env.COMPLETIONS_TRANSPORT)')"
 echo "worker headless mode env: $(docker exec "$W" printenv SIGNIN_HEADLESS_MODE || echo '(unset: shell)')"
 echo "--- worker: listening line"; docker logs "$W" 2>&1 | grep -a listening | tail -n 1
-echo "--- app: start record, transport lines"; docker logs "$Q" 2>&1 | grep -a -A16 '服务器启动成功' | grep -a -E 'chatCreationTransport|completionsTransport|v2SessionMode' | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | cut -c1-90
-echo "--- app: session restore and errors since the start"; docker logs "$Q" 2>&1 | grep -a -E 'V2SESSION|\[ERROR\]|启动成功' | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | cut -c1-160 | tail -n 8
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line of the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended
+# in half of it. The two lines of the app's log go through cutc: characters, by a UTF-8 locale, in GNU sed —
+# which the tests of the repository run in the gate's container and in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
+echo "--- app: start record, transport lines"; docker logs "$Q" 2>&1 | grep -a -A16 '服务器启动成功' | grep -a -E 'chatCreationTransport|completionsTransport|v2SessionMode' | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | cutc 90
+echo "--- app: session restore and errors since the start"; docker logs "$Q" 2>&1 | grep -a -E 'V2SESSION|\[ERROR\]|启动成功' | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | cutc 160 | tail -n 8
 echo "--- foreign traffic since the deploy: creation failures $(docker logs "$Q" 2>&1 | grep -a -c 'Qwen chat creation failed'), requests to /v1/ $(docker logs "$Q" 2>&1 | grep -a -c '发送聊天请求')"
 echo "chromium processes in the worker: $(docker exec "$W" sh -c 'ls -l /proc/*/exe 2>/dev/null | grep -i -c chrom')"

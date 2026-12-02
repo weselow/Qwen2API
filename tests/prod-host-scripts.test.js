@@ -562,13 +562,46 @@ test('v2-read.sh retry: the first line of the app log is cut by characters — a
 // nothing else, and these stand behind the six lines. The scripts themselves are not run here — they work on
 // the host, in /root and in docker —; their functions are, on lines of the test's own, with docker a function
 // that prints a file of the test's.
+// Since Qwen2API-fsp (2026-12-03): the cuts that were left counted bytes too — in the three scripts above the
+// worker's health line and the client's output of v2-abort.sh, and the worker's health of the del mode of
+// v2-acc.sh; and in the other scripts of the directory every cut of a line of text: the worker's and the app's
+// logs, the worker's health, the client's output, the answer of the measurement and the page of the probe, the
+// lines of the deployment's log. They go through cutc the same way, a copy of the definition in
+// each script. The cuts of what is ASCII by construction stay by bytes — the date of stat, the sum of sha256sum,
+// the line of docker ps, the tag of an image —, each with a comment of one line above it. Five of the six tests
+// of Qwen2API-c8x grew by their tables and their lines; no test was added, and the gate's count is as it was.
 
-// The six cuts: the script and the number of characters it keeps.
+// Every cut by characters of the scripts here but v2-read.sh, which has its own two tests: the script, the
+// number of characters it keeps, and how many lines of the script use it — one, where nothing is said.
 const CHAR_CUTS = [
-    ['v2-abort.sh', 230], ['v2-abort.sh', 250],
+    ['v2-abort.sh', 230], ['v2-abort.sh', 250], ['v2-abort.sh', 200], ['v2-abort.sh', 400],
     ['v2-abort-media.sh', 360], ['v2-abort-media.sh', 400],
-    ['v2-acc.sh', 360], ['v2-acc.sh', 600]
+    ['v2-acc.sh', 360], ['v2-acc.sh', 600], ['v2-acc.sh', 400],
+    ['v2-media.sh', 230], ['v2-media.sh', 250], ['v2-media.sh', 200], ['v2-media.sh', 330],
+    ['v2-pong.sh', 200], ['v2-pong.sh', 220],
+    ['v2-stream.sh', 380], ['v2-stream.sh', 420],
+    ['v2-step2.sh', 400],
+    ['v2-proxy-speed.sh', 400],
+    ['v2-proxy-probe.sh', 400],
+    ['v2-verify.sh', 90], ['v2-verify.sh', 160],
+    ['v2-forget-stale.sh', 300], ['v2-forget-stale.sh', 200],
+    ['v2-add-account.sh', 330], ['v2-add-account.sh', 300],
+    ['deploy-watch.sh', 170],
+    ['v2-save-logs.sh', 60, 2], ['v2-save-logs.sh', 40, 2]
 ]
+const CHAR_CUT_SCRIPTS = [...new Set(CHAR_CUTS.map(([name]) => name))]
+// The byte cuts that stay: what each reads is ASCII by construction. [the script, the cut, how many lines carry it]
+// — on every one of them a comment of one line above says so. carry.sh and fetch-logs.sh are not of this table:
+// every cut of theirs is `cut -c1-64`, the sum of sha256sum.
+const BYTE_CUTS = [
+    ['v2-acc.sh', 'cut -c1-16', 1], // the date of stat
+    ['v2-forget-stale.sh', 'cut -c1-32', 1], // the sum of sha256sum
+    ['v2-forget-stale.sh', 'cut -c1-16', 1], // the date of stat
+    ['v2-verify.sh', 'cut -c1-130', 1], // the line of docker ps: a container, its image, its status
+    ['v2-save-logs.sh', 'cut -c1-7', 1], // the tag of an image, twice on the line
+    ['v2-save-logs.sh', 'cut -c1-16,65-', 1] // the sum of sha256sum and the names of the two files
+]
+const SUM_ONLY_SCRIPTS = ['carry.sh', 'fetch-logs.sh']
 // The environment says bytes: only the locale of the cut's own makes it one of characters — what the gate's
 // container has by default; Git Bash says UTF-8 there.
 const BYTE_LOCALE = { ...process.env, LC_ALL: 'C', LANG: 'C' }
@@ -599,23 +632,102 @@ function funcOf(name, func) {
 }
 // The same text with its cuts put back to bytes: what the scripts had before.
 const asBytes = text => text.replace(/\| cutc (\d+)/g, '| cut -c1-$1')
+// The line of a script's own body that begins with `from` — with the lines that continue it, up to the one that
+// begins with `till` —, as they stand in the script. Neither names the cut: a cut put back to bytes is met
+// here as what it prints, not as an anchor that is gone. An anchor that is not in the script stops the test.
+function bodyOf(name, from, till) {
+    const lines = read(`tools/prod-host/${name}`).split('\n')
+    const firsts = lines.flatMap((line, at) => line.startsWith(from) ? [at] : [])
+    assert.equal(firsts.length, 1, `${name}: one line begins with «${from}»`)
+    const last = till ? lines.findIndex((line, at) => at >= firsts[0] && line.startsWith(till)) : firsts[0]
+    assert.ok(last >= firsts[0], `${name}: after it, a line that begins with «${till}»`)
+    return lines.slice(firsts[0], last + 1)
+}
 
-test('v2-abort.sh, v2-abort-media.sh and v2-acc.sh cut by characters: each defines the cutc of v2-read.sh once, its cuts go through it — one use for each —, and the byte cuts they replace are gone from the commands', () => {
+// What the cut of the scripts other than the three above stands in, run as it stands there: with docker a function
+// of the test's that prints the fixture, and a sign over the byte of the cut on the line of it that is cut. Of the
+// fixture, a pair is [what stands before the sign, the sign] — the line is made of them, the sign over the byte
+// of the cut —, and a string is a line of the test's own, printed as it is.
+//   funcs, call  the functions the cut is in — its own cutc among them — and the call that runs them.
+//   body, till  the line of the script's own body, put into the harness as it stands — with the lines that
+//                continue it, up to the one that begins with `till`.
+//   vars, files  what the line reads besides docker: variables — `$DIR` is the directory of the test's —, and
+//                the files of it, each with the lines of the fixture it holds.
+//   stdin       the function reads the fixture from its input, not from docker.
+//   printed     what the script prints of the lines that were kept; `broken` is how many lines the byte cut
+//                leaves a half sign on, where it is not one a line with a sign.
+const HEALTH_HEAD = '200 {"residentPages":2,"maxResidentPages":5,"sessions":3,"pageLoadQueue":[],"forgetGraceMs":0,"note":"'
+const CUT_SITES = [
+    // v2-media.sh: the worker's and the app's log lines through mask, grep and tail; the worker's health; the client's output.
+    { in: 'v2-media.sh', width: 230, fixture: [['2026-12-02T09:00:00.000Z egress-stream page-1 session renewed ', 'Ж']], funcs: ['cutc', 'mask', 'worker_log'], call: 'worker_log 3m', printed: lines => `--- worker log (3m)\n${lines[0]}\n` },
+    { in: 'v2-media.sh', width: 250, fixture: [['2026-12-02 09:00:01 [ERROR] upstream_transport_error 图片/视频 mid_stream_ ', '中']], funcs: ['cutc', 'mask', 'app_log'], call: 'app_log 3m', printed: lines => `--- app log (3m)\n${lines[0]}\n` },
+    { in: 'v2-media.sh', width: 200, fixture: [[HEALTH_HEAD, 'Ж']], body: '  echo "worker: ', printed: lines => `worker: ${lines[0]}\n` },
+    { in: 'v2-media.sh', width: 330, fixture: [['+0.52s status 200 | content-type: application/json | ответ приложения: ', '中']], body: `sed -E 's/(key=|eyJ)`, vars: ['OUT=$DIR/fixture'], printed: lines => `${lines[0]}\n` },
+    // v2-pong.sh: the worker's and the app's log lines.
+    { in: 'v2-pong.sh', width: 200, fixture: [['2026-12-02T09:00:00.000Z request POST /egress -> 200 850ms ', 'Ж']], body: 'docker logs --since 6m "$W" 2>&1', printed: lines => `${lines[0]}\n` },
+    { in: 'v2-pong.sh', width: 220, fixture: [['2026-12-02 09:00:01 [WARN] chat challenge upstream_ ', '中']], body: 'docker logs --since 6m "$Q" 2>&1', printed: lines => `${lines[0]}\n` },
+    // v2-stream.sh: the end of the mask; the worker's health.
+    { in: 'v2-stream.sh', width: 380, fixture: [['2026-12-02T09:00:00.000Z egress-stream page-1 ', 'Ж']], funcs: ['cutc', 'mask'], call: 'mask', stdin: true, printed: lines => `${lines[0]}\n` },
+    { in: 'v2-stream.sh', width: 420, fixture: [[HEALTH_HEAD, '中']], body: '  echo "--- worker health: $(docker exec', printed: lines => `--- worker health: ${lines[0]}\n` },
+    // v2-step2.sh: the end of the mask, on the worker's whole health.
+    { in: 'v2-step2.sh', width: 400, fixture: [[HEALTH_HEAD, 'Ж']], funcs: ['cutc', 'mask'], body: `docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status, JSON.stringify(await r.json())))' 2>&1`, printed: lines => `${lines[0]}\n` },
+    // v2-proxy-speed.sh and v2-proxy-probe.sh: what node prints of the measurement and of the page, after the masks.
+    { in: 'v2-proxy-speed.sh', width: 400, fixture: [['proxy 3 | socks5 proxy.example.invalid:1080 | exit address: 203.0.113.7 (proxy 120 ms, tls 300 ms, total 420 ms) | download 195 KiB: 900 ms = 222 KiB/s (HTTP/1.1 200 OK) ', 'Ж']], body: `  printf '%s\\n' "$l" | docker exec -i -e BYTES=`, till: `    | sed -E 's#(://`, vars: ['l=proxy', 'BYTES=200000', 'JS=x'], printed: lines => `${lines[0]}\n` },
+    { in: 'v2-proxy-probe.sh', width: 400, fixture: [['+1.2s goto /auth: status 200 | email input visible: true | waited 300 ms | title: ', '中']], body: `printf '%s\\n' "$LINE" | docker exec -i -e NODE_PATH=`, till: `  | sed -E 's/([A-Za-z0-9._%+-]{1,3})`, vars: ['LINE=proxy', 'JS=x'], printed: lines => `${lines[0]}\n` },
+    // v2-verify.sh: the two lines of the app's log — the transport lines after the start record, the session lines.
+    { in: 'v2-verify.sh', width: 90, fixture: ['2026-12-02 09:00:00 [INFO] 服务器启动成功 (port 3000)', ['2026-12-02 09:00:01 [INFO] v2SessionMode ', 'Ж']], body: 'echo "--- app: start record, transport lines"; docker logs', printed: lines => `--- app: start record, transport lines\n${lines[1]}\n` },
+    { in: 'v2-verify.sh', width: 160, fixture: [['2026-12-02 09:00:01 [INFO] [V2SESSION] ✅ v2 会话已续期 (ab***@example.com, ', '中']], body: 'echo "--- app: session restore and errors since the start"; docker logs', printed: lines => `--- app: session restore and errors since the start\n${lines[0]}\n` },
+    // v2-forget-stale.sh: the end of the mask; the worker's health.
+    { in: 'v2-forget-stale.sh', width: 300, fixture: [['2026-12-02T09:00:00.000Z resident-close account-0 ошибка воркера: ', 'Ж']], funcs: ['cutc', 'mask'], call: 'mask', stdin: true, printed: lines => `${lines[0]}\n` },
+    { in: 'v2-forget-stale.sh', width: 200, fixture: [[HEALTH_HEAD, '中']], body: '  echo "--- worker health: $(docker exec', printed: lines => `--- worker health: ${lines[0]}\n` },
+    // v2-add-account.sh: the end of the mask; the worker's health.
+    { in: 'v2-add-account.sh', width: 330, fixture: [['2026-12-02 09:00:01 [WARN] ACCOUNT #3 ab***@example.com вход в аккаунт: ', 'Ж']], funcs: ['cutc', 'mask'], call: 'mask', stdin: true, vars: [`SECRETS='s/N0passw0rd/<pass>/g;'`], printed: lines => `${lines[0]}\n` },
+    { in: 'v2-add-account.sh', width: 300, fixture: [[HEALTH_HEAD, '中']], body: '    echo "worker: $(docker exec', printed: lines => `worker: ${lines[0]}\n` },
+    // deploy-watch.sh: a phase line of the deployment's log, after a short one.
+    { in: 'deploy-watch.sh', width: 170, fixture: ['2026-12-02 10:00:00 ARG declarations', ['2026-12-02 10:00:01 Pulling & building ', 'Ж']], body: '  if [ "$total" -gt "$shown" ]; then tail -n +', vars: ['OUT=$DIR', 'total=2', 'shown=0'], files: [['phases.txt', [0, 1]]], printed: lines => `${lines[0]}\n${lines[1]}\n` },
+    // v2-save-logs.sh: the first and the last line of each log — two cuts of the width on one line, each on a sign.
+    { in: 'v2-save-logs.sh', width: 60, fixture: [['2026-12-02T09:00:00.000Z request POST /egress ', 'Ж'], ['2026-12-02T09:00:02.000Z egress-stream ', '中']], body: 'echo "first worker line: $(head -n 1 "$OUT/worker.log"', vars: ['OUT=$DIR'], files: [['worker.log', [0, 1]]], printed: lines => `first worker line: ${lines[0]} | last: ${lines[1]}\n`, broken: 1 },
+    { in: 'v2-save-logs.sh', width: 40, fixture: [['2026-12-02 09:00:01 [WARN] ', 'Ж'], ['2026-12-02 09:00:02 [ERROR] ', '中']], body: 'echo "first app line: $(head -n 1 "$OUT/app.log"', vars: ['OUT=$DIR'], files: [['app.log', [0, 1]]], printed: lines => `first app line: ${lines[0]} | last: ${lines[1]}\n`, broken: 1 }
+]
+
+test('the host scripts cut by characters: each of the scripts of the table defines the cutc of v2-read.sh once, its cuts go through it — as many uses as each has —, and the byte cuts they replace are gone from the commands; a byte cut stays only where the table of them says it does, with a comment of one line above it', () => {
     const definition = 'cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\\1/"; }'
     assert.ok(read('tools/prod-host/v2-read.sh').split('\n').includes(definition), 'the definition is the one of v2-read.sh')
-    for (const name of ['v2-abort.sh', 'v2-abort-media.sh', 'v2-acc.sh']) {
+    for (const name of CHAR_CUT_SCRIPTS) {
         const lines = read(`tools/prod-host/${name}`).split('\n')
         assert.deepEqual(lines.filter(line => line.startsWith('cutc() {')), [definition], `${name}: cutc is defined once, as v2-read.sh has it`)
         const commands = lines.filter(line => !line.startsWith('#')).join('\n')
-        for (const [script, width] of CHAR_CUTS) {
+        for (const [script, width, uses = 1] of CHAR_CUTS) {
             if (script !== name) continue
-            assert.equal([...commands.matchAll(new RegExp(`\\| cutc ${width}(?!\\d)`, 'g'))].length, 1, `${name}: cutc ${width} is used once`)
-            assert.ok(!new RegExp(`cut -c1-${width}(?!\\d)`).test(commands), `${name}: the byte cut of ${width} is gone`)
+            assert.equal([...commands.matchAll(new RegExp(`\\| cutc ${width}(?!\\d)`, 'g'))].length, uses, `${name}: cutc ${width} is used ${uses === 1 ? 'once' : `${uses} times`}`)
+            assert.ok(!new RegExp(`cut -c1-${width}(?![0-9,-])`).test(commands), `${name}: the byte cut of ${width} is gone`)
         }
     }
+    // Outside the comments of every script of the directory, a byte cut stands only where the table of them says
+    // it does — with a comment of one line above it —, or in carry.sh and fetch-logs.sh, where every one is the
+    // sum of sha256sum. A new cut of a line of text that counts bytes fails here.
+    const byteCut = /cut -c[0-9][0-9,-]*/g
+    let kept = 0
+    for (const name of fs.readdirSync(scripts).filter(name => name.endsWith('.sh')).sort()) {
+        const lines = read(`tools/prod-host/${name}`).split('\n')
+        lines.forEach((line, at) => {
+            if (line.startsWith('#')) return
+            const cuts = new Set([...line.matchAll(byteCut)].map(match => match[0]))
+            if (cuts.size === 0) return
+            if (SUM_ONLY_SCRIPTS.includes(name)) {
+                assert.ok([...cuts].every(cut => cut === 'cut -c1-64') && /sha256sum|\[0-9a-f\]\{64\}/.test(line), `${name}:${at + 1}: a byte cut that is not the sum of sha256sum: ${line.trim().slice(0, 80)}`)
+                return
+            }
+            const said = BYTE_CUTS.filter(([script, cut]) => script === name && cuts.has(cut))
+            assert.equal(said.length, cuts.size, `${name}:${at + 1}: a byte cut the table of them does not have: ${line.trim().slice(0, 80)}`)
+            assert.match(lines[at - 1] ?? '', /^\s*#.*ASCII/, `${name}:${at + 1}: no comment of one line above the byte cut, to say what it reads is ASCII`)
+            kept += said.length
+        })
+    }
+    assert.equal(kept, BYTE_CUTS.reduce((sum, [, , onLines]) => sum + onLines, 0), 'every byte cut of the table is a line of its script')
 })
 
-test('the six cuts keep a Cyrillic letter, a Chinese character and an emoji over the byte of their width whole — cutc as each script defines it, run where the environment says bytes; the byte cut of the same width cuts each of them in half', { skip: bashHere ? false : 'no bash here to run it' }, t => {
+test('every character cut keeps a Cyrillic letter, a Chinese character and an emoji over the byte of its width whole — cutc as each script defines it, run where the environment says bytes; the byte cut of the same width cuts each of them in half —; and in the other scripts a sign over the byte comes out whole through the function or the line the cut stands in, and as half of itself with the cut put back to bytes', { skip: bashHere ? false : 'no bash here to run it' }, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-char-cuts-'))
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
     const input = line => Buffer.from(line + '\n', 'utf8')
@@ -635,9 +747,50 @@ test('the six cuts keep a Cyrillic letter, a Chinese character and an emoji over
             assert.ok(byBytes.stdout.toString('utf8').includes('\uFFFD'), `${name}, ${width}: the byte cut cuts ${what} in half`)
         }
     }
+
+    // The other scripts: the function or the line the cut stands in, as it stands in the script — docker a
+    // function of the test's. The three scripts above are in the three tests that follow.
+    const spot = dir.replace(/\\/g, '/')
+    const here = name => path.join(dir, name).replace(/\\/g, '/')
+    for (const site of CUT_SITES) {
+        const where = `${site.in}, ${site.width}`
+        // The fixture: for every [head, sign] a line with its sign over the byte of the cut; a string as it is.
+        const fixture = site.fixture.map(item => typeof item === 'string' ? item : overTheByte(site.width, item[1], item[0]))
+        const signs = site.fixture.filter(item => typeof item !== 'string').length
+        // What the script keeps of each line: its first `width` characters, or the whole of a shorter one.
+        const kept = fixture.map(line => [...line].length > site.width ? [...line].slice(0, site.width).join('') : line)
+        fs.writeFileSync(here('fixture'), fixture.join('\n') + '\n')
+        for (const [name, ofLines] of site.files ?? []) fs.writeFileSync(here(name), ofLines.map(at => fixture[at]).join('\n') + '\n')
+        const body = site.body ? bodyOf(site.in, site.body, site.till) : []
+        const funcs = (site.funcs ?? ['cutc']).map(name => funcOf(site.in, name))
+        // With `put` the cuts are put back to bytes — the script as it was.
+        const write = (file, put = text => text) => fs.writeFileSync(here(file), [
+            'docker() { cat "$FIXTURE"; }',
+            ...funcs.map(put),
+            'Q=app; W=worker',
+            ...(site.vars ?? []).map(line => line.replace('$DIR', spot)),
+            'FIXTURE=$1',
+            ...(site.call ? [site.call] : body.map(put))
+        ].join('\n') + '\n')
+        const run = file => spawnSync('bash', [here(file), here('fixture')], {
+            encoding: 'utf8', ...(site.stdin ? { input: fixture.join('\n') + '\n' } : {})
+        })
+        write('characters.sh')
+        const printed = run('characters.sh')
+        assert.equal(printed.status, 0, `${where}: ${printed.stderr}`)
+        assert.equal(printed.stdout, site.printed(kept), `${where}: through the script's own line, the first ${site.width} characters`)
+        assert.ok(!printed.stdout.includes('\uFFFD'), `${where}: no sign is cut in half`)
+        // The same with the cuts by bytes: half of the sign on every line that was cut — what the script
+        // printed before, and the lines are held to it.
+        write('bytes.sh', asBytes)
+        const before = run('bytes.sh')
+        assert.equal(before.status, 0, `${where}: ${before.stderr}`)
+        assert.notEqual(before.stdout, printed.stdout, `${where}: the byte cut prints something else`)
+        assert.equal(before.stdout.split('\n').filter(line => line.includes('\uFFFD')).length, site.broken ?? signs, `${where}: the byte cut cuts the sign in half`)
+    }
 })
 
-test('on ASCII the six cuts are the byte cuts they replace, byte for byte — lines shorter than the width, of it and longer, control characters, an empty input —, one byte apart on a last line without a line break: GNU cut ends it with one, GNU sed prints it as it is', { skip: bashHere ? false : 'no bash here to run it' }, t => {
+test('on ASCII every character cut is the byte cut it replaces, byte for byte — lines shorter than the width, of it and longer, control characters, an empty input —, one byte apart on a last line without a line break: GNU cut ends it with one, GNU sed prints it as it is', { skip: bashHere ? false : 'no bash here to run it' }, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-ascii-cuts-'))
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
     // The last input has no line break at its end: cut -c prints one there, cutc does not — the one byte by
@@ -675,40 +828,52 @@ test('on ASCII the six cuts are the byte cuts they replace, byte for byte — li
     }
 })
 
-test('v2-abort.sh: the lines of the worker and of the app are cut by characters — a Cyrillic letter over the byte 230 and a Chinese character over the byte 250 come out whole through the functions of the script', { skip: bashHere ? false : 'no bash here to run it' }, t => {
+test('v2-abort.sh: the lines of the worker and of the app are cut by characters through the functions of the script, and the worker’s health and the client’s output through the lines of its own body — a Cyrillic letter over the byte 230, a Chinese character over the byte 250, a Cyrillic letter over the byte 200 and a Chinese character over the byte 400 come out whole', { skip: bashHere ? false : 'no bash here to run it' }, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-abort-cut-'))
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
     const here = name => path.join(dir, name).replace(/\\/g, '/')
     const worker = overTheByte(230, 'Ж', '2026-12-02T09:00:00.000Z egress-stream page-1 session renewed ')
     const app = overTheByte(250, '中', '2026-12-02 09:00:01 [ERROR] 聊天处理错误 mid_stream_ ')
     const short = '2026-12-02T09:00:02.000Z egress-stream page-2 ended'
+    // Since Qwen2API-fsp: the worker's health, of the function flags, and the client's output, of the body.
+    const health = overTheByte(200, 'Ж', HEALTH_HEAD)
+    const client = overTheByte(400, '中', '+0.52s status 200 | content-type: application/json | ответ приложения: ')
     fs.writeFileSync(here('worker.log'), [short, worker, 'a line of neither pattern'].join('\n') + '\n')
     fs.writeFileSync(here('app.log'), [app, 'a line of neither pattern', short].join('\n') + '\n')
+    fs.writeFileSync(here('health.log'), health + '\n')
+    fs.writeFileSync(here('client.out'), client + '\n')
     // The functions of the script as they stand in it, docker a function of the test's own; with `put` the
-    // cuts are put back to bytes — the script as it was.
+    // cuts are put back to bytes — the script as it was. The line of the worker's health is of the function
+    // flags, the one of the client's output of the script's own body: the cuts of 200 and of 400 are on them.
     const write = (file, put = text => text) => fs.writeFileSync(here(file), [
         'docker() { cat "$FIXTURE"; }',
         ...['cutc', 'mask', 'worker_log', 'app_log'].map(name => put(funcOf('v2-abort.sh', name))),
         'W=worker; Q=app',
         'FIXTURE=$1; worker_log 3m',
-        'FIXTURE=$2; app_log 3m'
+        'FIXTURE=$2; app_log 3m',
+        'FIXTURE=$3',
+        ...bodyOf('v2-abort.sh', '  echo "worker: ').map(put),
+        'OUT=$4',
+        ...bodyOf('v2-abort.sh', `sed -E 's/(key=|eyJ)`).map(put)
     ].join('\n') + '\n')
-    const run = file => spawnSync('bash', [here(file), here('worker.log'), here('app.log')], { encoding: 'utf8' })
+    const run = file => spawnSync('bash', [here(file), here('worker.log'), here('app.log'), here('health.log'), here('client.out')], { encoding: 'utf8' })
     write('characters.sh')
     const printed = run('characters.sh')
     assert.equal(printed.status, 0, printed.stderr)
     assert.equal(printed.stdout, [
         '--- worker log (3m)', short, [...worker].slice(0, 230).join(''),
-        '--- app log (3m)', [...app].slice(0, 250).join('')
+        '--- app log (3m)', [...app].slice(0, 250).join(''),
+        `worker: ${[...health].slice(0, 200).join('')}`,
+        [...client].slice(0, 400).join('')
     ].join('\n') + '\n')
     assert.ok(!printed.stdout.includes('\uFFFD'), 'no sign is cut in half')
-    // The same functions with the cuts by bytes print half of the letter and half of the character: what the
-    // script printed before, and the lines are held to it.
+    // The same functions and lines with the cuts by bytes print half of the letter, half of the character,
+    // half of the letter and half of the character: what the script printed before, and the lines are held to it.
     write('bytes.sh', asBytes)
     const before = run('bytes.sh')
     assert.equal(before.status, 0, before.stderr)
     assert.notEqual(before.stdout, printed.stdout)
-    assert.equal(before.stdout.split('\n').filter(line => line.includes('\uFFFD')).length, 2, 'the byte cuts cut the letter and the character in half')
+    assert.equal(before.stdout.split('\n').filter(line => line.includes('\uFFFD')).length, 4, 'the byte cuts cut the letter, the character, the letter and the character in half')
 })
 
 test('v2-abort-media.sh: the lines of the worker and of the app — through mask — and the line of the worker’s health are cut by characters — a Cyrillic letter over the byte 360, a Chinese character over the byte 360 and a Cyrillic letter over the byte 400 come out whole', { skip: bashHere ? false : 'no bash here to run it' }, t => {
@@ -754,16 +919,19 @@ test('v2-abort-media.sh: the lines of the worker and of the app — through mask
     assert.equal(before.stdout.split('\n').filter(line => line.includes('\uFFFD')).length, 3, 'the byte cuts cut the letter, the character and the letter in half')
 })
 
-test('v2-acc.sh: the lines of the worker and of the app — through mask, in log_lines — and the line of the health mode are cut by characters — a Cyrillic letter over the byte 360, a Chinese character over the byte 360 and a Chinese character over the byte 600 come out whole', { skip: bashHere ? false : 'no bash here to run it' }, t => {
+test('v2-acc.sh: the lines of the worker and of the app — through mask, in log_lines — and the lines of the health mode and of the del mode are cut by characters — a Cyrillic letter over the byte 360, a Chinese character over the byte 360, a Chinese character over the byte 600 and a Cyrillic letter over the byte 400 come out whole', { skip: bashHere ? false : 'no bash here to run it' }, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-acc-cut-'))
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
     const here = name => path.join(dir, name).replace(/\\/g, '/')
     const worker = overTheByte(360, 'Ж', '2026-12-02T09:00:00.000Z token-refresh page-load egress ')
     const app = overTheByte(360, '中', '2026-12-02 09:00:01 [ERROR] 账户 V2SESSION ')
     const health = overTheByte(600, '中', '200 {"residentPages":2,"maxResidentPages":5,"sessions":3,"pageLoadQueue":[],"forgetGraceMs":0,"note":"')
+    // Since Qwen2API-fsp: the worker's health that the del mode prints after the account is gone.
+    const healthNow = overTheByte(400, 'Ж', HEALTH_HEAD)
     fs.writeFileSync(here('logs'), [worker, 'a line of neither pattern', app].join('\n') + '\n')
     fs.writeFileSync(here('health.log'), health + '\n')
-    // The line of the health mode is of the script's own body: the cut of 600 is on it.
+    fs.writeFileSync(here('health-now.log'), healthNow + '\n')
+    // The lines of the health mode and of the del mode are of the script's own body: the cuts of 600 and of 400 are on them.
     const lines = read('tools/prod-host/v2-acc.sh').split('\n')
     const at = lines.indexOf('  health)')
     assert.ok(at >= 0, 'the health mode')
@@ -774,25 +942,28 @@ test('v2-acc.sh: the lines of the worker and of the app — through mask, in log
         'W=worker; Q=app',
         'FIXTURE=$1; log_lines 3m',
         'FIXTURE=$2',
-        put(healthLine)
+        put(healthLine),
+        'FIXTURE=$3',
+        ...bodyOf('v2-acc.sh', '    echo "--- worker health now: ').map(put)
     ].join('\n') + '\n')
-    const run = file => spawnSync('bash', [here(file), here('logs'), here('health.log')], { encoding: 'utf8' })
+    const run = file => spawnSync('bash', [here(file), here('logs'), here('health.log'), here('health-now.log')], { encoding: 'utf8' })
     write('characters.sh')
     const printed = run('characters.sh')
     assert.equal(printed.status, 0, printed.stderr)
     assert.equal(printed.stdout, [
         '--- worker log (3m)', [...worker].slice(0, 360).join(''),
         '--- app log (3m)', [...app].slice(0, 360).join(''),
-        [...health].slice(0, 600).join('')
+        [...health].slice(0, 600).join(''),
+        `--- worker health now: ${[...healthNow].slice(0, 400).join('')}`
     ].join('\n') + '\n')
     assert.ok(!printed.stdout.includes('\uFFFD'), 'no sign is cut in half')
-    // The same with the cuts by bytes: half of the letter, half of the character and half of the character —
-    // what the script printed before, and the lines are held to it.
+    // The same with the cuts by bytes: half of the letter, half of the character, half of the character and
+    // half of the letter — what the script printed before, and the lines are held to it.
     write('bytes.sh', asBytes)
     const before = run('bytes.sh')
     assert.equal(before.status, 0, before.stderr)
     assert.notEqual(before.stdout, printed.stdout)
-    assert.equal(before.stdout.split('\n').filter(line => line.includes('\uFFFD')).length, 3, 'the byte cuts cut the letter, the character and the character in half')
+    assert.equal(before.stdout.split('\n').filter(line => line.includes('\uFFFD')).length, 4, 'the byte cuts cut the letter, the character, the character and the letter in half')
 })
 
 // Since Qwen2API-z76 (2026-11-29): the carrying of the host scripts, tools/prod-host/carry.sh. Here its ssh and scp

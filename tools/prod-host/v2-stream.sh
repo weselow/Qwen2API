@@ -41,17 +41,23 @@ date -u +"%Y-%m-%dT%H:%M:%SZ"
 # A check that the worker's log is readable from the start mark (an unparsable mark reads as empty).
 if ! docker logs --since "$T_START" "$W" >/dev/null 2>&1; then echo "REFUSED: the worker's log is not readable from $T_START"; exit 4; fi
 
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line of the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended
+# in half of it. The two cuts of this script — the end of the mask, the worker's health — go through cutc:
+# characters, by a UTF-8 locale, in GNU sed — which the tests of the repository run in the gate's container and
+# in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 mask() {
   sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/[A-Za-z0-9+\/]{80,}/{redacted}/g' \
   | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' \
-  | sed -E 's/\x1b\[[0-9;]*m//g; s/(key=)[A-Za-z0-9_.-]+/\1<redacted>/g' | cut -c1-380
+  | sed -E 's/\x1b\[[0-9;]*m//g; s/(key=)[A-Za-z0-9_.-]+/\1<redacted>/g' | cutc 380
 }
 logs() {
   echo "--- worker log (since the start of the request)"
   docker logs --since "$T_START" "$W" 2>&1 | grep -a -E 'resident-|token-refresh|page-load|egress|renew|session|forget|challenge|page_|egress_|error|Error|request POST' | mask | tail -n 70
   echo "--- app log (since the start of the request)"
   docker logs --since "$T_START" "$Q" 2>&1 | grep -a -E '聊天处理错误|非流式聊天处理错误|聊天请求传输错误|mid_stream_|ERROR|WARN|usage|signin-worker|v2 |续期|chat challenge|切换|switch|retry|重试|补偿|发送图片视频请求|图片视频|视频任务|视频生成|account was removed|已忘掉|没能忘掉|没有及时回答|完整入口|完整登录|全入口|ACCOUNT' | mask | tail -n 60
-  echo "--- worker health: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cut -c1-420)"
+  echo "--- worker health: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cutc 420)"
 }
 
 CLIENT_JS=$(cat <<'JS'

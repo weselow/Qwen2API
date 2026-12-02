@@ -32,17 +32,23 @@ Q=$(docker ps --format '{{.Names}}' | grep "$S" | grep -v -E 'signin-worker|dnsp
 W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
 date -u +%FT%TZ
 
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line of the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended
+# in half of it. Every cut of this script — the worker's and the app's log lines, the worker's health, the
+# client's output — goes through cutc: characters, by a UTF-8 locale, in GNU sed — which the tests of the
+# repository run in the gate's container and in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 mask() { sed -E 's/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g'; }
 worker_log() {
   echo "--- worker log ($1)"
-  docker logs --since "$1" "$W" 2>&1 | mask | grep -a -E 'resident-|egress|renew|session|challenge|kept|page_|egress_|error|Error|token-refresh|page-load|forget' | tail -n 70 | cut -c1-230
+  docker logs --since "$1" "$W" 2>&1 | mask | grep -a -E 'resident-|egress|renew|session|challenge|kept|page_|egress_|error|Error|token-refresh|page-load|forget' | tail -n 70 | cutc 230
 }
 app_log() {
   echo "--- app log ($1)"
-  docker logs --since "$1" "$Q" 2>&1 | mask | grep -a -E 'WAF challenge page|kept from the call|renew ok|session acquired|-> 401|egress_too_large|upstream_transport_error|图片/视频|视频任务|聊天详情|опрос |文件上传到OSS|外置|附件失败|getstsToken|files/parse|tasks/status|Agent |signin-worker|v2 |chat challenge|上传失败|OSS|STS|usage' | tail -n 70 | cut -c1-250
+  docker logs --since "$1" "$Q" 2>&1 | mask | grep -a -E 'WAF challenge page|kept from the call|renew ok|session acquired|-> 401|egress_too_large|upstream_transport_error|图片/视频|视频任务|聊天详情|опрос |文件上传到OSS|外置|附件失败|getstsToken|files/parse|tasks/status|Agent |signin-worker|v2 |chat challenge|上传失败|OSS|STS|usage' | tail -n 70 | cutc 250
 }
 flags() {
-  echo "worker: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cut -c1-200)"
+  echo "worker: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cutc 200)"
   echo "app images: $(docker inspect --format '{{.Config.Image}}' "$Q" | sed 's/.*://')  worker image: $(docker inspect --format '{{.Config.Image}}' "$W" | sed 's/.*://')"
 }
 
@@ -215,7 +221,7 @@ docker exec -e MODE="$MODE" -e PNG_OUT="${PNG_OUT:-}" "$Q" bun -e "$JS" > "$OUT"
 RC=$?
 URL=$(sed -n 's/^result url host: .* | full url: //p' "$OUT" | tail -n 1)
 if [ -n "$URL" ]; then printf '%s\n' "$URL" > "$LAST_URL"; chmod 600 "$LAST_URL"; fi
-sed -E 's/(key=|eyJ)[A-Za-z0-9_.-]+/\1<redacted>/g' "$OUT" | cut -c1-330
+sed -E 's/(key=|eyJ)[A-Za-z0-9_.-]+/\1<redacted>/g' "$OUT" | cutc 330
 rm -f "$OUT"
 echo "client exit: $RC"
 [ "$RC" = 0 ] || exit $RC

@@ -30,13 +30,20 @@ date -u +%FT%TZ
 [ -r "$CREDS" ] || { echo "no credentials file at $CREDS"; exit 4; }
 LINES=$(tr -d '\r' < "$CREDS" | grep -c -E '[A-Za-z0-9._%+-]+@')
 
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line of the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended
+# in half of it. The two cuts of this script — the end of the mask, the worker's health — go through cutc:
+# characters, by a UTF-8 locale, in GNU sed — which the tests of the repository run in the gate's container and
+# in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
+
 # Every password of the file is masked in what is shown, wherever it turns up.
 SECRETS=$(tr -d '\r' < "$CREDS" | awk -F '\t' 'NF >= 2 { print $2 }' | sort -u | sed -e 's/[][\.*^$()+?{}|]/\\&/g' | awk '{ printf "s/%s/<pass>/g;", $0 }')
 mask() {
   sed -E "$SECRETS" \
   | sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/[A-Za-z0-9+\/]{80,}/{redacted}/g' \
   | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' \
-  | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-330
+  | sed -E 's/\x1b\[[0-9;]*m//g' | cutc 330
 }
 masked_email() { printf '%s' "$1" | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/'; }
 proxy_host() { printf '%s' "$1" | sed -E 's#^[a-z0-9]+://([^@]*@)?##'; }
@@ -119,7 +126,7 @@ JS
 case "$MODE" in
   list)
     docker exec "$Q" bun -e "$LIST_JS" 2>&1 | mask
-    echo "worker: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cut -c1-300)"
+    echo "worker: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cutc 300)"
     ;;
   proxycheck)
     i=0
