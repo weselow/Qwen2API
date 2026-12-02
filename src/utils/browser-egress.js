@@ -97,19 +97,29 @@ const egressHeadersOf = body => (body === undefined ? { 'x-request-id': generate
 
 /**
  * One chats/new from inside the resident page.
+ * @param {object} context
+ * @param {AbortSignal|null} [context.signal] - Since Qwen2API-0d3 (2026-12-02): the send's signal (request.js#postChatRequest). A client that
+ *   went away while the call was out cancels the call to the worker — its request is closed at once; until then it stayed open to the
+ *   worker's answer, and only the app's wait ended — and the call ends here in ClientGoneError, whatever the worker client says of it:
+ *   nothing failed, and nobody is left to answer. A caller that brings none is read as before
  * @returns {Promise<string>} chat id
  * @throws {ChatCreationError} the categories the direct path throws; a worker
  *   that could not serve the call leaves as a SigninError for the caller to
  *   classify as a transport failure
+ * @throws {ClientGoneError} the client went away while the call was out (Qwen2API-0d3)
  */
 async function postChat(context) {
-    const { email, account, url, body } = context
+    const { email, account, url, body, signal } = context
     let answer
     try {
         answer = await signinWorker.egress(email, account, {
             url, headers: egressHeaders(), body: JSON.stringify(body), timeoutMs: CHAT_TIMEOUT_MS
-        })
+        }, { signal })
     } catch (error) {
+        // Since Qwen2API-0d3 (2026-12-02): ended by the send's signal — the client went away while the call was out, and the worker client
+        // cancelled the request for it (signin-worker-client.js#egress). Nothing failed and nothing is said, as for a read the client
+        // ended; it goes out as that does, ahead of the classification and the line of a call that did not pass.
+        if (error.cancelled) throw new ClientGoneError()
         if (error.sessionLost) {
             // The profile no longer authenticates: the same refusal as a rejected session.
             throw new ChatCreationError('upstream_session_unauthorized')
@@ -132,12 +142,13 @@ async function postChat(context) {
 }
 
 const accepted = async context => {
-    // Since Qwen2API-056 (2026-12-01): the client's leaving is not waited out. The worker's call is not the app's to cancel — out on the
-    // page, it ends when qwen.ai answers —; what ends at once is the app's wait for it, in ClientGoneError (request.js#postChatRequest
-    // ends the send with it). An answer that comes all the same, accepted, still marks the session accepted, as late as it is: it is
-    // evidence of the session, not of the request.
-    const chatId = await awaitWhileClientStays(() => postChat(context), context.signal || null,
-        () => sessionPersistence.markSessionAccepted(context.email))
+    // Since Qwen2API-056 (2026-12-01): the client's leaving is not waited out — the call ends at once in ClientGoneError (request.js#postChatRequest
+    // ends the send with it), and the retry a recovery would have made is not started for it. Since Qwen2API-0d3 (2026-12-02) the call takes the
+    // send's signal itself (postChat): the request to the worker is cancelled with the client's going. Until then it stayed open to the worker's
+    // answer, and an answer that came all the same, accepted, still marked the session accepted, as late as it was — evidence of the session, not
+    // of the request. That answer is nobody's now: the session is marked by an answer this request reads. The call in the page is the worker's as
+    // ever, and goes on to qwen.ai's answer; a chat qwen.ai accepts there is left behind, as it was for a client that left before the answer.
+    const chatId = await postChat(context)
     sessionPersistence.markSessionAccepted(context.email)
     return chatId
 }
@@ -167,9 +178,10 @@ const removedRequest = email => {
  * @param {object} options.body - FE-shaped request body
  * @param {AbortSignal|null} [options.signal] - Since Qwen2API-056: the send's signal (request.js#postChatRequest). A client that goes
  *   away while the call is out is not waited for: the call ends in ClientGoneError, and the retry a recovery would have made is not
- *   started for it. A caller that brings none is read as before.
+ *   started for it. Since Qwen2API-0d3 the call to the worker is cancelled with it (postChat). A caller that brings none is read as before.
  * @returns {Promise<string>} Chat ID
  * @throws {ChatCreationError}
+ * @throws {ClientGoneError} the client went away while the call was out (Qwen2API-056)
  */
 async function createChat({ account, url, body, signal = null }) {
     // The worker pins /egress to the chat origin too; this keeps the app-side refusal the direct path's.
@@ -683,17 +695,26 @@ const challengedCall = () => Object.assign(new EgressCallError(WAF_CHALLENGE), {
  * One whole-answer call as far as the worker's answer. The page is the
  * source of the Bearer and of the cookies, as for every egress call: the app
  * sends no authorization.
+ * @param {Object} call
+ * @param {AbortSignal|null} [call.signal] - Since Qwen2API-0d3 (2026-12-02): the client's leaving as a signal (egressJson). A client that
+ *   went away while the call was out cancels the request to the worker at once, and the call ends in ClientGoneError, whatever the
+ *   worker client says of it
  * @returns {Promise<object>} the worker's answer, the jar it returned folded into the session
  * @throws {EgressCallError} a profile that no longer authenticates; a worker
  *   that could not carry the call
+ * @throws {ClientGoneError} the client went away while the call was out (Qwen2API-0d3)
  */
-async function wholeAnswer({ email, account, url, method, body, timeoutMs }) {
+async function wholeAnswer({ email, account, url, method, body, timeoutMs, signal }) {
     let answer
     try {
         answer = await signinWorker.egress(email, account, {
             url, method, headers: egressHeadersOf(body), body, timeoutMs
-        })
+        }, { signal })
     } catch (error) {
+        // Since Qwen2API-0d3 (2026-12-02): ended by the caller's signal — the client went away while the call was out, and the worker client
+        // cancelled the request for it. Nothing failed and nothing is said; it goes out as a read the client ended does, not as a call the
+        // worker could not carry.
+        if (error.cancelled) throw new ClientGoneError()
         // The profile no longer authenticates: the same refusal as a session qwen.ai rejected.
         if (error.sessionLost) throw new EgressCallError(UNAUTHORIZED)
         logger.error(
@@ -756,12 +777,18 @@ const jsonAnswer = answer => {
  * @param {string} [context.method] - GET unless said otherwise
  * @param {string} [context.body] - Passed through as text
  * @param {number} [context.timeoutMs] - qwen.ai's budget for the call
+ * @param {AbortSignal|null} [context.signal] - Since Qwen2API-0d3 (2026-12-02): the client's leaving as a signal (of a poll, made from the
+ *   client's watch — utils/client-gone.js#callWhileClientStays). A client that went away while the call was out cancels the request to
+ *   the worker at once — until then the call was waited out to the worker's answer, a poll's whole budget — and it ends here in
+ *   ClientGoneError: not a poll qwen.ai let go by, not a call the worker could not carry, and no line is written. Listened to through
+ *   the reload and the second call too: for a client that is gone nothing more is asked. A caller that brings none is read as before
  * @returns {Promise<object>} axios-shaped response; `data` is the body parsed
  *   as JSON where it parses, the text otherwise
  * @throws {EgressCallError} a session refused with the recovery spent (twice,
  *   or once inside the interval of the last one), a challenge likewise — with
  *   the chat challenge's wait on it —, a worker that could not carry the call
  * @throws {Error} a non-2xx of qwen.ai, as axios rejects one (isAxiosError, response)
+ * @throws {ClientGoneError} the client went away while the call was out (Qwen2API-0d3)
  */
 async function egressJson(context) {
     // The worker pins /egress to the chat origin too; this keeps the app-side refusal.
@@ -776,7 +803,8 @@ async function egressJson(context) {
         email, account, url: context.url, method: context.method || 'GET',
         body: context.body === undefined ? undefined : String(context.body),
         // The direct callers' budget unless the caller brings a number of its own.
-        timeoutMs: context.timeoutMs ?? JSON_TIMEOUT_MS
+        timeoutMs: context.timeoutMs ?? JSON_TIMEOUT_MS,
+        signal: context.signal || null
     }
     for (let attempt = 1; ; attempt++) {
         try {

@@ -1292,6 +1292,37 @@ function relay() {
     }
 }
 
+// The worker's whole-answer /egress (chats/new, the JSON calls), taken and not answered: qwen.ai is silent, and
+// the worker answers the app only when qwen.ai does. The test learns when the app hung up on the call — which,
+// since Qwen2API-0d3 (2026-12-02), it does at once for a client that went away, cancelling the request, where
+// until then the call stayed open to the worker's answer. The socket, not the response only: a server-side
+// response does not emit 'close' under Bun, its socket does.
+function wholeCall() {
+    let response = null
+    let socket = null
+    let hangUp
+    const hungUp = new Promise(resolve => { hangUp = resolve })
+    return {
+        // The call taken, answered nothing.
+        take: (res, req) => {
+            response = res
+            socket = req?.socket || null
+            const gone = () => hangUp(res.writableEnded)
+            res.on('close', gone)
+            socket?.on('close', gone)
+        },
+        // The worker's answer, qwen.ai's — for an app that is still there to read it. False when it hung up on the call.
+        answer: (payload = chat('chat-1')) => {
+            if (!response || response.writableEnded || response.destroyed || socket?.destroyed) return false
+            response.writeHead(200, { 'content-type': 'application/json' })
+            response.end(JSON.stringify(egress(payload).body))
+            return true
+        },
+        // Resolves once the app closed its side of the call, with whether the answer had ended by then.
+        hungUp
+    }
+}
+
 const SSE = 'text/event-stream'
 const frame = delta => `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta }] })}\n\n`
 const DONE = 'data: [DONE]\n\n'
@@ -1794,7 +1825,9 @@ test('the consumer letting go of the answer ends the relay: the app hangs up on 
 // tells the worker to cut the fetch inside the page. Since Qwen2API-3bo it is closed as soon as the client is gone,
 // while the worker is still waiting for qwen.ai's head (it answers nothing sooner); until 3bo it closed when the
 // worker handed the relay over, at that head, and the page was busy to it. The worker's whole-answer call of
-// chats/new cannot be cancelled from the app: only the wait for it ends. A client as watchClient(req) makes one
+// chats/new is cancelled on its way to the worker since Qwen2API-0d3 (2026-12-02) — until then only the app's wait
+// for it ended, and the call stayed open to the worker's answer; the call in the page goes on as ever, for the
+// worker does not watch the connection of a whole-answer call. A client as watchClient(req) makes one
 // (tests/client-gone.test.js), gone when the test says.
 const leavingRequest = () => {
     let address = { address: '127.0.0.1', family: 'IPv4', port: 42424 }
@@ -1857,26 +1890,35 @@ test('the client going away while qwen.ai’s head is waited for: the relay is h
     assert.deepEqual(logs, [])
 })
 
-test('chats/new out on the page, qwen.ai silent: the send ends at once with the client’s leaving; the worker’s call goes on, and its answer, accepted, still marks the session', { timeout: 10000 }, async t => {
+test('chats/new out on the page, qwen.ai silent: the send ends at once with the client’s leaving, and the call to the worker with it — hung up on before the worker answers; nothing failed, and no answer of the worker’s marks the session', { timeout: 10000 }, async t => {
     const account = givenAccount()
-    let answer = null
-    worker.script.egress = () => new Promise(resolve => { answer = () => resolve(egress(chat('chat-1'))) })
+    // The worker took chats/new and waits for qwen.ai: it answers the app nothing until the test says so.
+    const whole = wholeCall()
+    worker.script.egress = body => (body.stream === true ? egress(chat('chat-1')) : whole.take)
     const marked = t.mock.method(sessionPersistence, 'markSessionAccepted')
     const req = leavingRequest()
     const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
-    await until(() => answer !== null, 'chats/new is out on the page')
+    await until(() => worker.count('/egress') === 1)
 
     req.leave()
 
     const error = await sending
     assert.ok(gone(error), `ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+    // Since Qwen2API-0d3 (2026-12-02): the request to the worker is cancelled with the client's going — the connection is gone before
+    // the worker answers, as it is for a streamed call since Qwen2API-3bo. Until then only the app's wait ended: the call stayed open to
+    // the worker's answer, and an answer that came all the same, accepted, marked the session (Qwen2API-056). That answer has nobody
+    // left to come to now, so nothing marks the session here — an answer this request reads does.
+    assert.equal(await whole.hungUp, false)
+    assert.equal(whole.answer(), false, 'the worker has nobody left to answer')
     assert.equal(worker.count('/egress'), 1, 'completions is not asked of a client that left')
+    assert.deepEqual(logs, [], 'nothing failed: no line of an error or a warning')
+    assert.equal(marked.mock.callCount(), 0)
+
+    // A signal that ended before the call is a client that is gone already: the call is not made, the worker is not asked.
+    await assert.rejects(browserEgress.createChat({ account, url: CHATS_NEW, body: {}, signal: AbortSignal.abort() }), gone)
+    assert.equal(worker.count('/egress'), 1)
     assert.deepEqual(logs, [])
-    assert.equal(marked.mock.callCount(), 0, 'qwen.ai has said nothing yet')
-    // The worker's call is not the app's to cancel: its answer, when it comes, is kept as any other's.
-    answer()
-    await until(() => marked.mock.callCount() === 1, 'the late answer marked the session accepted')
-    assert.deepEqual(marked.mock.calls.map(call => call.arguments), [[EMAIL]])
+    assert.equal(marked.mock.callCount(), 0)
 })
 
 test('a slow first frame is not waited for past the grace: the answer goes on as it is, refusal or not', { timeout: 10000 }, async () => {
@@ -2623,6 +2665,37 @@ test('egressJson: with no account to name, the worker\'s dead profile is the ref
     await assert.rejects(browserEgress.egressJson({ url: TASK_STATUS }), callRefused('upstream_session_unauthorized', 502))
     // There is no account to reload one for.
     assert.deepEqual(worker.routes(), ['/egress'])
+})
+
+test('Qwen2API-0d3: egressJson takes a signal — a client that went away while the call was out ends it at once: cancelled on its way to the worker, and back as ClientGoneError, with no line', { timeout: 10000 }, async () => {
+    const account = givenAccount()
+    // The worker took the call and waits for qwen.ai.
+    const whole = wholeCall()
+    worker.script.egress = () => whole.take
+    const caller = new AbortController()
+    const calling = browserEgress.egressJson({ account, url: CHAT_INFO, signal: caller.signal }).catch(error => error)
+    await until(() => worker.count('/egress') === 1)
+
+    caller.abort()
+
+    const error = await calling
+    assert.ok(gone(error), `ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+    assert.equal(await whole.hungUp, false, 'the request was cancelled at once, not waited out to the worker’s answer')
+    assert.equal(worker.count('/egress'), 1, 'no reload and no second call: nothing more is asked for a client that is gone')
+    assert.deepEqual(logs, [])
+
+    // A signal that ended before the call: the worker is not asked at all.
+    await assert.rejects(browserEgress.egressJson({ account, url: CHAT_INFO, signal: AbortSignal.abort() }), gone)
+    assert.equal(worker.count('/egress'), 1)
+
+    // A signal that ends after the answer changes nothing: the answer is the caller's, as without a signal.
+    pageAnswering(() => egress(CHAT))
+    const late = new AbortController()
+    assert.deepEqual((await browserEgress.egressJson({ account, url: CHAT_INFO, signal: late.signal })).data, CHAT)
+    late.abort()
+    assert.deepEqual((await browserEgress.egressJson({ account, url: TASK_STATUS })).data, CHAT)
+    assert.deepEqual(worker.routes(), ['/egress', '/egress', '/egress'])
+    assert.deepEqual(logs, [])
 })
 
 test('callFailure: what a failed egress call is to the client, and what is left to the caller', () => {
@@ -4048,6 +4121,64 @@ test('Qwen2API-03v: with chats/new direct, STS and parse stay on axios, with the
     ])
     assert.deepEqual(direct.map(bearerOf), [`Bearer ${account.token}`, `Bearer ${account.token}`, `Bearer ${account.token}`])
     assert.equal(worker.calls.length, 0, 'the worker is not involved')
+})
+
+test('Qwen2API-0d3: a client that went away while a poll was out ends the poll at once — the chat’s detail, the task’s status, the STS token, the parse: the call to the worker is cancelled, and nothing is said of it', { timeout: 15000 }, async () => {
+    const account = givenAccount()
+    const asked = () => worker.count('/egress')
+    // Each call as its caller makes it: the lookups take a signal, the uploader the client's watch — of which it makes one per call.
+    for (const [what, call, kind] of [
+        ['the chat’s detail', signal => getChatDetail('chat-1', account.token, account, signal), 'signal'],
+        ['the task’s status', signal => getVideoTaskStatus('task-1', account.token, account, signal), 'signal'],
+        ['the STS token', client => upload.uploadFileToQwenOss(CONTENT, 'upload.txt', account.token, account, { client }), 'watch'],
+        ['the parse of a file', client => upload.parseUploadedTextFile('file-1', account.token, account, { client, intervalMs: 5 }), 'watch']
+    ]) {
+        // The worker took the call and waits for qwen.ai.
+        const whole = wholeCall()
+        worker.script.egress = () => whole.take
+        const caller = new AbortController()
+        const req = leavingRequest()
+        const before = asked()
+        const out = call(kind === 'signal' ? caller.signal : watchClient(req, ASKING)).catch(error => error)
+        await until(() => asked() > before)
+
+        // The client leaves while the call is out.
+        if (kind === 'signal') caller.abort()
+        else req.leave()
+
+        const error = await out
+        assert.ok(gone(error), `${what}: ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+        // And as it is: not logged as a failure, not read as "not ready yet", not tagged as a fault of the road.
+        assert.equal(error.message, 'The client went away: the upstream was closed for it', `${what}: let out as it is`)
+        assert.equal(error.egress, undefined, `${what}: tagged with no road`)
+        assert.equal(await whole.hungUp, false, `${what}: the request was cancelled at once, not waited out to the worker’s answer`)
+    }
+    // Nothing followed a call of a client that was gone — no bytes to OSS, no poll of the parse, no retry — and nothing was said.
+    assert.equal(asked(), 4)
+    assert.deepEqual(logs, [])
+})
+
+test('Qwen2API-0d3: the token call asked once more after qwen.ai’s silence goes with the client’s watch too — a client that leaves while the retry is out has it cancelled', { timeout: 15000 }, async () => {
+    const account = givenAccount()
+    // qwen.ai silent on the first ask — the worker's egress_timeout, which the token call always gave another chance; the second is
+    // taken and held, as qwen.ai silent again.
+    const whole = wholeCall()
+    let asks = 0
+    worker.script.egress = () => { asks += 1; return asks === 1 ? refused(504, 'egress_timeout') : whole.take }
+    const req = leavingRequest()
+    const uploading = upload.uploadFileToQwenOss(CONTENT, 'upload.txt', account.token, account,
+        { client: watchClient(req, ASKING) }).catch(error => error)
+    await until(() => asks === 2)
+    // The first failure is said as it always was; what is judged from here is the leaving.
+    logs.length = 0
+
+    req.leave()
+
+    const error = await uploading
+    assert.ok(gone(error), `ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+    assert.equal(await whole.hungUp, false, 'the retry was cancelled at once, not waited out to the worker’s answer')
+    assert.equal(asks, 2, 'no third ask for a client that is gone')
+    assert.deepEqual(logs, [])
 })
 
 /* ------------ the page's own address, body and signature for a file (Qwen2API-3ue.12) -- */
