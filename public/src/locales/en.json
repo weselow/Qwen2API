@@ -78,6 +78,7 @@
     "singleAdd": "Add single account",
     "skipped": "jump over",
     "statistics": "statistics",
+    "clients": "Clients by key",
     "statusCompleted": "Completed",
     "statusFailed": "fail",
     "statusNotStarted": "Not started",
@@ -259,6 +260,26 @@
       "cliOutput": "CLI output",
       "label": "Summary of all accounts"
     }
+  },
+  "clients": {
+    "title": "Clients by API key",
+    "backToDashboard": "Return to account management",
+    "since": "Counted since the application started — {since}",
+    "refreshNote": "Refreshes every 30 seconds while the page is open",
+    "updatedAt": "Updated at {time}",
+    "loading": "loading...",
+    "loadFailed": "Failed to load clients: ",
+    "kindAdmin": "👑 Admin key",
+    "kindRegular": "🔐 Normal key",
+    "kindRejected": "Invalid key",
+    "rejectedHint": "Requests with no key or with one the server does not know. The key itself is not kept.",
+    "addresses": "Addresses: {n}",
+    "requests": "Requests: {n}",
+    "noClients": "No one has used this key yet",
+    "colIp": "IP",
+    "colRequests": "Requests",
+    "colFirstSeen": "First seen",
+    "colLastSeen": "Last seen"
   },
   "chat": {
     "send": "send",

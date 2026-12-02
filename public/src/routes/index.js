@@ -23,6 +23,11 @@ const routes = [
     component: () => import('../views/statistics.vue')
   },
   {
+    name: 'clients',
+    path: '/clients',
+    component: () => import('../views/clients.vue')
+  },
+  {
     name: 'chat',
     path: '/chat',
     component: () => import('../views/chat.vue')
@@ -57,8 +62,8 @@ router.beforeEach(async (to, from, next) => {
           // 存储用户权限信息
           localStorage.setItem('isAdmin', isAdmin.toString())
 
-          // 检查是否需要管理员权限
-          if ((to.path === '/' || to.path === '/settings' || to.path === '/statistics') && !isAdmin) {
+          // 检查是否需要管理员权限（/clients 读 /api/keyClients：每个密钥的客户端地址，仅管理员）
+          if ((to.path === '/' || to.path === '/settings' || to.path === '/statistics' || to.path === '/clients') && !isAdmin) {
             alert('您没有访问管理页面的权限')
             next({ path: '/auth' })
             return
