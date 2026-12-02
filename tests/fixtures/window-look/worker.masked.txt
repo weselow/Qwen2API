@@ -1,0 +1,25 @@
+2026-12-02T09:00:00.000Z signin-worker listening on 3100
+2026-12-02T09:00:05.000Z resident-open ok (front-end https://chat.qwen.ai/) (3/16 pages)
+2026-12-02T09:00:06.000Z resident-close idle
+2026-12-02T09:00:00.500Z egress-stream /api/v2/chat/completions cancelled (500 ms)
+2026-12-02T09:01:00.000Z egress /api/v2/chats/new -> 200 (3/16 pages)
+2026-12-02T09:02:00.000Z egress /api/v2/chats/new -> 200 — code AgeLimit (3/16 pages)
+2026-12-02T09:03:00.000Z token-refresh ok (450 ms, 58 min left) — proxy G
+2026-12-02T09:04:00.000Z token-refresh failed (refused, 300 ms) — proxy A
+2026-12-02T09:05:00.000Z egress-stream /api/v2/chat/completions egress_failed (3000 ms) — proxy B
+2026-12-02T09:06:00.000Z egress-stream /api/v2/chat/completions open failed net::ERR_TIMED_OUT (0 ms) — proxy B
+2026-12-02T09:06:05.100Z egress-stream /api/v2/chat/completions -> 200 (900 ms, 3/16 pages)
+2026-12-02T09:06:12.000Z egress-stream /api/v2/chat/completions end (5200 ms)
+2026-12-02T09:07:04.362Z egress-stream /api/v2/chat/completions cancelled (150 ms)
+2026-12-02T09:07:05.100Z egress-stream /api/v2/chat/completions -> 200 (900 ms, 3/16 pages)
+2026-12-02T09:08:05.100Z egress-stream /api/v2/chat/completions -> 503 (900 ms, 3/16 pages)
+2026-12-02T09:08:04.279Z egress-stream /api/v2/chat/completions cancelled (100 ms)
+2026-12-02T09:08:04.300Z request POST /egress -> 200 5ms
+2026-12-02T09:10:00.000Z signin-step open page (812 ms) — proxy G
+2026-12-02T09:11:00.000Z signin-step open page (1000 ms) — proxy A
+2026-12-02T09:12:00.000Z signin-step open page (650 ms) — proxy B
+2026-12-02T09:13:00.000Z signin-step form filled (420 ms) — proxy G, retried
+2026-12-02T10:01:00.000Z session acquired (ab***@example.com)
+2026-12-02T10:02:00.000Z resident-open ok (front-end https://chat.qwen.ai/) (4/16 pages)
+2026-12-02T10:02:00.000Z egress /api/v2/chats/new -> 200 (4/16 pages)
+2026-12-02T10:03:00.000Z request POST /egress -> 504 30001ms

@@ -475,6 +475,85 @@ test('v2-read.sh retry reads the logs of both containers — since the time wher
     assert.match(refused.stdout, /DOCKER LOGS REFUSED \(app rc 0, worker rc 1\) — the counts and the lines below are not to be trusted/)
 })
 
+// Since Qwen2API-jva (2026-12-02): `cut -c` counts bytes, not characters — on the host, in the retry mode,
+// the first line of the app log was cut inside a Chinese character and came out as mojibake (Qwen2API-z96,
+// 02.12). Every cut of v2-read.sh goes through cutc — characters, by a UTF-8 locale, in GNU sed, which is
+// the same on the host and in Git Bash. The mutator does not take .sh files: these two tests stand in for
+// its mutation run here.
+
+test('v2-read.sh cuts by characters: cutc under a UTF-8 locale is the only cut of the script, and no cut -c is left outside the comments', { skip: bashHere ? false : 'no bash here to run it' }, t => {
+    const source = read('tools/prod-host/v2-read.sh')
+    // The definition is one line: the locale is the sed of the cut's alone; the four cuts of the script are
+    // the first and the last line of the app log (60), the retries (170), the error lines (230), the health
+    // line (200).
+    const definition = source.split('\n').find(line => line.startsWith('cutc() {'))
+    assert.equal(definition, 'cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\\1/"; }')
+    for (const n of ['60', '170', '230', '200']) assert.ok(source.includes(`| cutc ${n}`), `cutc ${n} is used`)
+    assert.ok(!source.split('\n').filter(line => !line.startsWith('#')).join('\n').includes('cut -c'), 'no cut -c outside the comments')
+    // The function as the script defines it, on a line of the test's own: thirty Chinese characters and an
+    // English tail. The cut to forty keeps every character whole; the byte cut of the same line breaks the
+    // fortieth character — what the script used to print.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-cutc-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const helper = path.join(dir, 'cutc.sh').replace(/\\/g, '/')
+    fs.writeFileSync(helper, definition + '\ncutc "$1"\n')
+    const line = '中'.repeat(30) + ' the english tail after the chinese words of this line'
+    const run = n => spawnSync('bash', [helper, String(n)], { encoding: 'utf8', input: line + '\n' })
+    const byCharacters = run(40)
+    assert.equal(byCharacters.status, 0, byCharacters.stderr)
+    assert.equal(byCharacters.stdout, [...line].slice(0, 40).join('') + '\n')
+    assert.ok(!byCharacters.stdout.includes('\uFFFD'), 'no character is broken')
+    const byBytes = spawnSync('cut', ['-c1-40'], { encoding: 'utf8', input: line + '\n' })
+    assert.equal(byBytes.status, 0)
+    assert.notEqual(byBytes.stdout, byCharacters.stdout)
+    assert.ok(byBytes.stdout.includes('\uFFFD'), 'the byte cut breaks the fortieth character')
+    // A line shorter than the cut is printed whole, as cut -c printed it.
+    assert.equal(run(500).stdout, line + '\n')
+})
+
+test('v2-read.sh retry: the first line of the app log is cut by characters — a Chinese character over the byte 60 survives whole', { skip: bashHere ? false : 'no bash here to run it' }, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-retry-cutc-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const here = name => path.join(dir, name).replace(/\\/g, '/')
+    const lines = read('tools/prod-host/v2-read.sh').split('\n')
+    const anchor = 'set -u'
+    assert.equal(lines.filter(line => line === anchor).length, 1, `one line «${anchor}» in v2-read.sh`)
+    const stack = 'm04skwsg8kck8ckwkc04ssss'
+    const names = [`qwen2api-${stack}-abc123`, `signin-worker-${stack}-abc123`]
+    const [app, worker] = names
+    // The first line of the app's log, as the logger prints it — and made so that the byte 60 stands
+    // inside a Chinese character, where cut -c cut it in half. The test holds the line to that straddle:
+    // a word moved in it would take the point away, and the test would say so.
+    const first = '2026-12-02 09:00:01 [INFO] [V2SESSION] ✅ v2 会话已续期 (ab***@example.com, 触发原因: timer)'
+    const bytes = Buffer.from(first, 'utf8')
+    assert.notEqual((bytes[58] & 0xC0), 0x80, 'the byte 59 begins a character')
+    assert.equal((bytes[59] & 0xC0), 0x80, 'the byte 60 continues it')
+    assert.equal((bytes[60] & 0xC0), 0x80, 'and the byte 61 ends it')
+    assert.ok([...first].length > 60, 'the line is longer than the cut')
+    fs.writeFileSync(here('app.log'), [
+        first,
+        '2026-12-02 09:00:02 [INFO] [REQUEST] usage source=free'
+    ].join('\n') + '\n')
+    fs.writeFileSync(here('worker.log'), '2026-12-02T09:00:00.000Z request POST /egress -> 200 5ms\n')
+    const script = here('read.sh')
+    fs.writeFileSync(script, lines.flatMap(line => line === anchor ? [line, ...[
+        'docker() {',
+        '  case "$1" in',
+        `    ps) printf '%s\\n' ${names.map(name => `"${name}"`).join(' ')} ;;`,
+        `    logs) case "$*" in *"${worker}") cat "${here('worker.log')}" ;; *"${app}") cat "${here('app.log')}" ;; esac ;;`,
+        '  esac',
+        '}'
+    ]] : [line]).join('\n'))
+    const retry = spawnSync('bash', [script, 'retry'], { encoding: 'utf8' })
+    assert.equal(retry.status, 0, retry.stderr)
+    // The cut is by characters: the first sixty of the line, the character over the byte 60 whole.
+    const expected = [...first].slice(0, 60).join('')
+    assert.ok(retry.stdout.includes(`first: ${expected}`), 'the first sixty characters')
+    assert.ok(!retry.stdout.includes('\uFFFD'), 'no character is broken in what the mode printed')
+    // A line shorter than the cut is printed whole.
+    assert.ok(retry.stdout.includes('last: 2026-12-02 09:00:02 [INFO] [REQUEST] usage source=free'), 'the last line whole')
+})
+
 // Since Qwen2API-z76 (2026-11-29): the carrying of the host scripts, tools/prod-host/carry.sh. Here its ssh and scp
 // are functions: ssh runs the script it is given on this machine with /root/ made a directory of the test's, and scp
 // copies into it. The repository is a scratch one with two commits — the base the "host" was carried from, and the
