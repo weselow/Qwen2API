@@ -30,13 +30,25 @@ after(() => { accountManager.destroy() })
 const createMockResponse = () => ({
   output: '',
   headers: {},
+  // What the request's whole retry asks of a stream (utils/whole-answer-retry.js, `spoken`): true from the first
+  // byte out, as an Express response's is.
+  headersSent: false,
   writableEnded: false,
   destroyed: false,
   set(headers) { Object.assign(this.headers, headers); return this },
   status() { return this },
-  write(chunk) { this.output += String(chunk); return true },
-  end(chunk = '') { this.output += String(chunk); this.writableEnded = true }
+  write(chunk) { this.headersSent = true; this.output += String(chunk); return true },
+  end(chunk = '') { this.headersSent = true; this.output += String(chunk); this.writableEnded = true }
 })
+
+// Since Qwen2API-6qx (2026-11-29): the failure of the handler's own failover round is let out with the stream begun.
+// The request's whole retry takes only a stream that said nothing to its client — `spoken` is res.headersSent —, so
+// the handler's one round is never multiplied by it. Let out with nothing written, the same failure would be a
+// death of the attempt to the whole retry (network_error), and the request would be made a third time.
+const assertBegunBeforeLetOut = (res) => {
+  assert.equal(res.headersSent, true, 'the stream was begun before the failure was let out')
+  assert.equal((res.output.match(/^event: message_start$/gm) || []).length, 1, 'one message_start, and nothing else begun')
+}
 
 const frame = (content) =>
   `data: ${JSON.stringify({ choices: [{ delta: { phase: 'answer', content }, finish_reason: null }] })}\n\n`
@@ -141,6 +153,21 @@ describe('mid-stream failover before the first content block', () => {
         && err.failedAccountEmail === 'second@example.com'
     )
     assert.equal(sendRequest.calls.length, 1)
+    assertBegunBeforeLetOut(res)
+  })
+
+  it('a replay that throws surfaces the original failure as well — and with the stream begun', async () => {
+    // A send of the failover's that throws with no public message of its own — the application's, not qwen.ai's:
+    // what goes out is the break that made the round, and it goes out as a stream's.
+    const sendRequest = recordingSendRequest(() => { throw socketClose() })
+    const res = createMockResponse()
+
+    await assert.rejects(
+      handleAnthropicStream(res, ctxFor(sendRequest), streamOf([], socketClose())),
+      (err) => err.code === 'UND_ERR_SOCKET'
+    )
+    assert.equal(sendRequest.calls.length, 1)
+    assertBegunBeforeLetOut(res)
   })
 
   it('a failed replay surfaces the ORIGINAL failure when the retry carries no public message', async () => {
@@ -152,6 +179,7 @@ describe('mid-stream failover before the first content block', () => {
       (err) => err.code === 'UND_ERR_SOCKET'
     )
     assert.equal(sendRequest.calls.length, 1)
+    assertBegunBeforeLetOut(res)
   })
 
   it('no failover when the client is already gone', async () => {
