@@ -26,8 +26,8 @@
         "cliDisabled": "CLI is disabled on the server (ENABLE_CLI=false)",
         "cliUnsupported": "CLI calling is not supported",
         "cliPending": "CLI initializing",
-        "unitMin": "point",
-        "unitSec": "Second",
+        "unitMin": "min",
+        "unitSec": "sec",
         "warn": "There were recent errors ({code}, {ago} ago)",
         "warnNoCode": "There were recent errors ({ago} ago)"
       },
