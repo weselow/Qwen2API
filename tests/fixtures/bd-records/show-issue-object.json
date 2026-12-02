@@ -1,0 +1,35 @@
+{
+  "id": "Qwen2API-fix",
+  "title": "Пример задачи: сводка записей",
+  "description": "Описание задачи с кириллицей и переводами строк.\nВторая строка описания.",
+  "status": "open",
+  "priority": 3,
+  "issue_type": "task",
+  "assignee": "",
+  "owner": "weselow",
+  "created_at": "2026-12-01T10:00:00.000Z",
+  "created_by": "weselow",
+  "updated_at": "2026-12-02T08:30:00.000Z",
+  "started_at": null,
+  "lease_expires_at": null,
+  "heartbeat_at": null,
+  "dependent_count": 0,
+  "dependency_count": 1,
+  "comment_count": 2,
+  "revision": 7,
+  "notes": "01.12.2026, 20:12 UTC — старая заметка с кириллицей.",
+  "comments": [
+    {
+      "id": "c1",
+      "author": "weselow",
+      "created_at": "2026-12-01T21:00:00.000Z",
+      "text": "Первый комментарий."
+    },
+    {
+      "id": "c2",
+      "author": "orchestrator",
+      "created_at": "2026-12-02T06:00:00.000Z",
+      "text": "Второй комментарий."
+    }
+  ]
+}
