@@ -419,7 +419,10 @@ Qwen2API/
     │   └── views/                   # Page components
     │       ├── auth.vue             # Authentication page
     │       ├── dashboard.vue        # Dashboard page
-    │       └── settings.vue         # Settings page
+    │       ├── settings.vue         # Settings page
+    │       ├── statistics.vue       # Statistics page
+    │       ├── clients.vue          # Clients by API key (the client addresses of every API key)
+    │       └── chat.vue             # ChatCompletion API test page
     ├── package.json                 # Frontend dependency configuration
     ├── package-lock.json
     ├── index.html                   # Frontend entry HTML
