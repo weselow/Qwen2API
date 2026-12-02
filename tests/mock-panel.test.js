@@ -70,9 +70,14 @@ const start = async () => {
     child = spawn(process.execPath, [tool, dist, String(port)], { stdio: ['ignore', 'pipe', 'pipe'] })
     child.stdout.on('data', chunk => { said += chunk })
     child.stderr.on('data', chunk => { said += chunk })
-    await until(async () => {
-        try { await ask(port, 'GET', '/verify'); return true } catch { return false }
-    }, 15000, 'the stand-in to come up')
+    try {
+        await until(async () => {
+            try { await ask(port, 'GET', '/verify'); return true } catch { return false }
+        }, 15000, 'the stand-in to come up')
+    } catch (error) {
+        // What the child said names the failure: a wrong argument, a port taken, a crash.
+        throw new Error(`${error.message}; the stand-in said: ${said.trim() || 'nothing'}`, { cause: error })
+    }
 }
 
 // The child ends before anything else happens: a polite kill first, SIGKILL if it keeps living,
