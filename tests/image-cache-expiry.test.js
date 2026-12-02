@@ -1,6 +1,7 @@
 const { test, beforeEach, after } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 
 const uploadModule = require('../src/utils/upload.js')
@@ -93,11 +94,16 @@ test('una URL viva se reusa; una caducada se vuelve a subir', async () => {
 })
 
 test('modo file: una URL caducada en disco es un miss y se reescribe', () => {
-  const cachesDir = path.join(__dirname, '..', 'caches')
-  fs.mkdirSync(cachesDir, { recursive: true })
+  // En un directorio temporal (Qwen2API-v0t): el manager crea caches/ junto al árbol del
+  // proyecto (resolveRuntimePath), y la corrida se lo dejaba vacío en la raíz. El runtime
+  // de la prueba es un directorio que se borra entero al salir.
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-caches-'))
+  const cachesDir = path.join(runtimeDir, 'caches')
   const signature = `test-expiry-${process.pid}`
   const cachePath = path.join(cachesDir, `${signature}.txt`)
   const previousMode = config.cacheMode
+  const previousRuntimeDir = process.env.QWEN2API_RUNTIME_DIR
+  process.env.QWEN2API_RUNTIME_DIR = runtimeDir
   config.cacheMode = 'file'
   try {
     const manager = new CacheManager()
@@ -112,6 +118,8 @@ test('modo file: una URL caducada en disco es un miss y se reescribe', () => {
     assert.equal(manager.getCache(signature).status, 200)
   } finally {
     config.cacheMode = previousMode
-    try { fs.unlinkSync(cachePath) } catch { /* ya no está */ }
+    if (previousRuntimeDir === undefined) delete process.env.QWEN2API_RUNTIME_DIR
+    else process.env.QWEN2API_RUNTIME_DIR = previousRuntimeDir
+    fs.rmSync(runtimeDir, { recursive: true, force: true })
   }
 })
