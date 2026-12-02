@@ -203,6 +203,8 @@ const anthropicBody = (extra = {}) => ({ model: MODEL, max_tokens: 32, messages:
   { type: 'text', text: 'What is on it?' }
 ] }], ...extra })
 const TOOLS = [{ type: 'function', function: { name: 'get_time', description: 'What time is it?', parameters: { type: 'object', properties: {} } } }]
+// The same tool as /v1/messages names it.
+const ANTHROPIC_TOOLS = [{ name: 'get_time', description: 'What time is it?', input_schema: { type: 'object', properties: {} } }]
 
 const modelsMarked = email => [...(accountManager.accountRotator.quotaCooldownUntil.get(email)?.keys() || [])]
 const linksOf = body => (JSON.stringify(body).match(/https:\/\/files\.example\.invalid\/\d+\.png/g) || []).sort()
@@ -1219,4 +1221,38 @@ describe('/v1/messages: the notice on the account of the upload', () => {
     assert.equal(named(lines, 'daily_limit_reupload').length, 0, 'nothing is asked of the switch: as before, to the line')
     assert.equal(named(lines, 'error ANTHROPIC Anthropic Messages 处理错误').length, 1, 'the controller\'s own answer, as before')
   })
+
+  // Since Qwen2API-0rc (2026-12-02): the twin of the /v1/chat/completions case above, on this road. An answer of reasoning
+  // alone on the second account: the turn gate asks for the round again — on the account the request is on now, as the pin
+  // says it must, and with its pictures. Before, the round named no account: the rotator took another, with the links of the
+  // upload again in its body — the same gap as before the switch, on the new account.
+  for (const stream of [false, true]) {
+    it(`${stream ? 'with a stream' : 'without a stream'}: after the switch the request is the second account's — its handler's own correcting round names it, with the links of the upload again`, async () => {
+      const reasoning = [frame({ choices: [{ delta: { phase: 'think', content: 'Let me look at it.', status: null }, finish_reason: null }] }), stopFrame(), done]
+      const toolCall = () => answer('[TOOL CALL]{"name":"get_time","arguments":{}}[END TOOL CALL]')
+      responder = async ask => ({
+        status: true, currentAccount: ask.options.currentAccount,
+        response: streamOf(ask.number === 1 ? notice() : ask.number === 2 ? reasoning : toolCall())
+      })
+      const res = bunResponse()
+      await handleAnthropicMessages(liveRequest({ body: anthropicBody({ stream, tools: ANTHROPIC_TOOLS }) }), res)
+
+      assert.deepEqual(sent.map(ask => ask.options.currentAccount?.email), [FIRST.email, SECOND.email, SECOND.email])
+      assert.equal(sent[2].options.currentAccount, SECOND, 'the correcting round names the account of the upload again')
+      assert.deepEqual(linksOf(sent[2].body), ['https://files.example.invalid/2.png'])
+      assert.match(JSON.stringify(sent[2].body), /no visible final answer/, 'the correcting round, with its hint')
+      if (stream) {
+        const events = anthropicEvents(res.output)
+        assert.ok(events.some(item => item.event === 'content_block_start' && item.data.content_block?.type === 'tool_use'), res.output)
+        assert.equal(events.filter(item => item.event === 'error').length, 0, res.output)
+        assert.equal(events.filter(item => item.event === 'message_stop').length, 1, res.output)
+      } else {
+        assert.equal(res.statusCode, 200, res.output)
+        assert.equal(res.body.stop_reason, 'tool_use', res.output)
+        // The round's reasoning is delivered with its call, as the road always does.
+        assert.deepEqual(res.body.content.map(block => block.type), ['thinking', 'tool_use'], res.output)
+        assert.equal(res.body.content[1].name, 'get_time', res.output)
+      }
+    })
+  }
 })
