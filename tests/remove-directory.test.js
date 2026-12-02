@@ -66,8 +66,8 @@ test('a directory that is busy is asked for again, with a growing pause, until i
         'each try is a forced recursive removal of that directory')
 })
 
-test('EBUSY, EPERM and ENOTEMPTY are each waited out; any other failure is handed back at once', async () => {
-    for (const code of ['EBUSY', 'EPERM', 'ENOTEMPTY']) {
+test('EBUSY, EPERM, ENOTEMPTY and EFAULT are each waited out; any other failure is handed back at once', async () => {
+    for (const code of ['EBUSY', 'EPERM', 'ENOTEMPTY', 'EFAULT']) {
         const { sleep, pauses } = recorder()
         const outcome = await removeDirectory('/temporary/one', { remove: flaky(code).remove, sleep })
         assert.deepEqual({ removed: outcome.removed, attempts: outcome.attempts, error: outcome.error }, { removed: true, attempts: 2, error: undefined }, code)
@@ -102,6 +102,30 @@ test('a directory that stays busy is given up after ten tries and under five sec
     assert.equal(pauses.length, 9)
     // 100 + 200 + … + 900 ms.
     assert.equal(pauses.reduce((sum, pause) => sum + pause, 0), 4500)
+})
+
+test('the EFAULT of the Windows packaging run is waited out; a stubborn one is a warning, not a red run', async () => {
+    // 2026-12-02, CI (Qwen2API-1xr): Bun 1.3.14 on windows-2022 answered
+    // EFAULT (errno -14) 2 ms after the archive was written, rm'ing the
+    // packaging staging directory — one PR's job red three runs in a row.
+    // What stands behind the errno is not established; it is waited out like
+    // every other hold.
+    const { remove, calls } = flaky('EFAULT', 'EFAULT')
+    const { sleep, pauses } = recorder()
+    const outcome = await removeDirectory('/temporary/one', { remove, sleep })
+    assert.deepEqual(outcome, { removed: true, attempts: 3 })
+    assert.deepEqual(pauses, [100, 200], 'the pause before the nth retry is n × 100 ms')
+    assert.equal(calls.length, 3)
+
+    // And one that never goes is told of the way every left-over is, and
+    // fails nothing.
+    const left = await warned(() => discardTemporaryDirectory('/temporary/one', {
+        attempts: 2, remove: flaky('EFAULT', 'EFAULT', 'EFAULT').remove, sleep: async () => {}
+    }))
+    assert.equal(left.outcome.removed, false)
+    assert.equal(left.outcome.error.code, 'EFAULT')
+    assert.equal(left.warnings.length, 1)
+    assert.match(left.warnings[0], /still there after 2 attempts \(EFAULT\)/)
 })
 
 test('a smoke is told what it leaves — how often it asked, why, what is in the directory, and where — and is not failed', async () => {

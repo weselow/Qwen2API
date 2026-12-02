@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { discardTemporaryDirectory } from './remove-directory.js'
 import { validateMetadata } from './release-metadata.cjs'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -39,5 +40,12 @@ try {
   await writeFile(`${archivePath}.sha256`, `${digest}  ${archiveName}\n`)
   console.log(`Packaged ${archivePath}`)
 } finally {
-  await rm(stagingDirectory, { recursive: true, force: true })
+  // The archive and its checksum are written by now: a staging directory the
+  // runner will not let go is not a failed packaging (Qwen2API-1xr — 02.12,
+  // Bun 1.3.14 on windows-2022 answered EFAULT 2 ms after "Packaged", three
+  // red runs of one PR). The wrapper asks again and, if the directory stays,
+  // says so in the log and leaves the step green; a left-behind .staging-* is
+  // not collected either way — upload-artifact ignores dot-prefixed entries
+  // by default, and the publish job addresses the archives by exact name.
+  await discardTemporaryDirectory(stagingDirectory)
 }
