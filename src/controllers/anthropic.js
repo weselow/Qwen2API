@@ -62,6 +62,9 @@ const { mapIncomingModel } = require('../utils/model-map.js');
 const { createUpstreamResponseFilter } = require('../utils/sse.js');
 const { watchClient, isClientGone, consumeWhileClientStays } = require('../utils/client-gone.js');
 const { createWholeAnswerRetry } = require('../utils/whole-answer-retry.js');
+// Since Qwen2API-h4n (2026-12-02): the pictures of a request bound to the account of its upload, uploaded again on
+// another account when that one answers with the daily-limit notice.
+const { uploadAgain } = require('../utils/upload-switch.js');
 const { logger } = require('../utils/logger');
 const {
   assertNoUpstreamFailure,
@@ -823,7 +826,11 @@ const buildInternalRequest = async (anthropicReq, client = null) => {
   const parsedModel = await parserModel(model);
   // Since Qwen2API-0mj (2026-11-30): taken for the request's model — an account out of another model's limit uploads as well.
   const uploadAccount = oneAccountForRequest(parsedModel);
-  const parsedMessages = await parserMessages(flat, thinkingCfg, chatType, uploadAccount.get, client);
+  // Since Qwen2API-h4n (2026-12-02): what the request uploads on that account, each with its bytes — the body built
+  // below carries the links, and the client's own is not kept by the controller —, for the same pictures to be
+  // uploaded again on another account when this one answers with the daily-limit notice (utils/upload-switch.js).
+  const uploads = [];
+  const parsedMessages = await parserMessages(flat, thinkingCfg, chatType, uploadAccount.get, client, uploads);
 
   // 4. 合并 system 文本与工具提示词到最终用户消息开头
   // Orden fijo en ambos caminos: toolPrompt -> ledger -> envelope -> directive. El ledger
@@ -1001,7 +1008,9 @@ const buildInternalRequest = async (anthropicReq, client = null) => {
     model: parsedModel,
     contextPrefixKey,
     // The account the pictures were uploaded on, null where none was (Qwen2API-fjk).
-    uploadAccount: uploadAccount.chosen()
+    uploadAccount: uploadAccount.chosen(),
+    // Since Qwen2API-h4n (2026-12-02): the same pictures with their bytes, as parserMessages kept them.
+    uploads
   };
 };
 
@@ -1264,19 +1273,26 @@ const logEgressInterruption = (kind, error, account, { emittedBlocks, action }) 
  * @param {Object} ctx.requestBody - 内部请求体（用于重试）
  * @param {object} [ctx.client] - 该请求客户端的离开信号（utils/client-gone.js#watchClient）
  * @param {boolean} [ctx.accountPinned] - The request can be served by the account it began on and no other — its
- *   pictures were uploaded from that account's page (Qwen2API-fjk). Neither of the stream's two switches is made
- *   for it: the error goes out as it is (Qwen2API-0mj for the notice, Qwen2API-m2o for the failover of a break).
+ *   pictures were uploaded from that account's page (Qwen2API-fjk). The failover of a mid-stream break is not made
+ *   for it (Qwen2API-m2o). For the daily-limit notice it is switched once, its pictures uploaded again on another
+ *   account (Qwen2API-h4n) — through `ctx.rehomeUploads`; without it the error goes out as it is (Qwen2API-0mj).
  * @param {object} [ctx.wholeAnswerRetry] - The request's retry (utils/whole-answer-retry.js): asked whether the
  *   notice has a switch left, and for the accounts whose session refused this request so far
+ * @param {(notice: Error) => Promise<object|null>} [ctx.rehomeUploads] - Since Qwen2API-h4n (2026-12-02): the
+ *   controller's — uploads the request's pictures again on another account for the model, and answers an object
+ *   `{ account, body }`: from the round made on that account. Null where nothing was done
  * @returns {Promise<boolean>} 答案的流交付到结尾时为 true；处理器自己回答了失败时非 true
  *   （utils/whole-answer-retry.js 以此区分「交付」与「答了失败」）
  */
 const handleAnthropicStream = async (res, ctx, upstream) => {
   const {
-    message_id, model, hasTools, toolChoice, requestBody, allowedToolNames = [],
+    message_id, model, hasTools, toolChoice, allowedToolNames = [],
     toolSchemas = null, sendRequest = sendChatRequest, historyToolCalls = [],
     upstreamOptions = {}, client = null
   } = ctx;
+  // Since Qwen2API-h4n (2026-12-02): the body follows the account — the pictures uploaded again on another account
+  // give every later round of this stream its links.
+  let requestBody = ctx.requestBody;
 
   const createdAt = new Date().toISOString();
 
@@ -1768,6 +1784,10 @@ const handleAnthropicStream = async (res, ctx, upstream) => {
   // holds the count for the request, its clock started with the request; a caller that brings none — the
   // handler asked on its own — gets one here, counted from the handler's start.
   const takeNoticeSwitch = ctx.wholeAnswerRetry?.takeNoticeSwitch || createWholeAnswerRetry({ client }).takeNoticeSwitch;
+  // Since Qwen2API-h4n (2026-12-02): the request's one switch with its pictures uploaded again on another account —
+  // of the controller's retry alone: a handler asked on its own has none, and a request bound to one account is not
+  // switched, as it was.
+  const takeUploadSwitch = ctx.wholeAnswerRetry?.takeUploadSwitch || (() => false);
   // Since Qwen2API-m2o / Qwen2API-jjw (2026-12-01): the accounts whose session refused this request so far — the
   // request's retry knows them (utils/whole-answer-retry.js#refusedSessions), a handler asked on its own none. Both
   // switches below take an account themselves, and the rotator's choice is the least recently used: the one that
@@ -1870,20 +1890,36 @@ const handleAnthropicStream = async (res, ctx, upstream) => {
     const noticeError = settleDailyLimitNotice();
     ensureMessageStart();
     if (noticeError) {
-      const canSwitch = blockIndex + 1 === 0 &&
-        !res.writableEnded && !res.destroyed && !client?.gone() && !ctx.accountPinned &&
-        takeNoticeSwitch();
-      if (!canSwitch) throw noticeError;
+      const free = blockIndex + 1 === 0 && !res.writableEnded && !res.destroyed && !client?.gone();
+      // Since Qwen2API-h4n (2026-12-02): a request bound to the account of its upload — once, its pictures uploaded
+      // again on the next account for the model by the controller, and the round made on that account, in this
+      // same stream. The switch is taken before anything is uploaded: it is the request's ONE re-ask, and the
+      // whole retry's budget with it. Not done — the bytes not kept, no account, the upload failed —: the error
+      // is the way out, as it was (Qwen2API-0mj).
+      let rehomed = null;
+      if (free && ctx.accountPinned) {
+        rehomed = typeof ctx.rehomeUploads === 'function' && takeUploadSwitch()
+          ? await withPing(() => ctx.rehomeUploads(noticeError))
+          : null;
+        if (!rehomed) throw noticeError;
+        requestBody = rehomed.body;
+      } else if (!free || !takeNoticeSwitch()) {
+        throw noticeError;
+      }
       noticeFailover = true;
       const failedEmail = ctx.currentAccount?.email || null;
       logger.warn(`Anthropic 流式日限额静默重试 (${DAILY_LIMIT_RETRY_LOG})：换一个该模型可用的账户重发本轮`, 'ANTHROPIC');
       let retryResp = null;
       try {
         await withPing(async () => {
-          retryResp = await sendRequest(requestBody, {
-            ...upstreamOptions,
-            excludeEmails: passOver(failedEmail)
-          });
+          // The account of the pictures uploaded again is named; otherwise the rotator takes one, passing over
+          // the account that gave the notice and those whose session refused the request.
+          retryResp = rehomed
+            ? await sendRequest(requestBody, { ...upstreamOptions, currentAccount: rehomed.account })
+            : await sendRequest(requestBody, {
+              ...upstreamOptions,
+              excludeEmails: passOver(failedEmail)
+            });
         });
       } catch (retryError) {
         // The client went away and its request was ended for it: nothing failed (Qwen2API-4l1).
@@ -2881,8 +2917,13 @@ const handleAnthropicMessages = async (req, res) => {
   let upstreamResp = null;
   let contextPrefixKey = null;
   // Since Qwen2API-0mj (2026-11-30): the account the request is bound to, if any — the one its pictures were
-  // uploaded from (Qwen2API-fjk); no other account can serve it, so the daily-limit notice is not asked again.
+  // uploaded from (Qwen2API-fjk); no other account can serve it, so it is not asked again for a session qwen.ai
+  // refused. For the daily-limit notice it is asked again once, its pictures uploaded again on another account
+  // (Qwen2API-h4n) — and then this is that other account.
   let pinnedAccount = null;
+  // Since Qwen2API-h4n (2026-12-02): the pictures the request uploaded, with their bytes — as its builder kept
+  // them, until the request is over. Null before it is built, and for a request that uploaded nothing.
+  let uploads = null;
   // Vigilado hasta el final de la respuesta: un cliente que se va se lleva su
   // upstream, por la senal de req y de su socket (utils/client-gone.js).
   const client = watchClient(req);
@@ -2895,7 +2936,10 @@ const handleAnthropicMessages = async (req, res) => {
     client,
     streamed: !!req.body?.stream,
     spoken: req.body?.stream ? () => res.headersSent === true : null,
-    pinned: () => pinnedAccount !== null
+    pinned: () => pinnedAccount !== null,
+    // Since Qwen2API-h4n (2026-12-02): with their bytes kept, such a request gets its one upload switch for the
+    // daily-limit notice; without them nothing changes.
+    reuploadable: () => (uploads?.length || 0) > 0
   });
   // Whether the attempt being answered warned the client of a context it had to cut
   // (utils/request.js#contextCompacted): the warning is set as the attempt is answered, and taken back
@@ -2913,10 +2957,14 @@ const handleAnthropicMessages = async (req, res) => {
     }
 
     const built = await buildInternalRequest(req.body || {}, client);
-    const { body, hasTools, historyToolCalls, toolChoice, allowedToolNames, toolSchemas, model } = built;
+    const { hasTools, historyToolCalls, toolChoice, allowedToolNames, toolSchemas, model } = built;
+    // Since Qwen2API-h4n (2026-12-02): the request as it goes upstream — this body until the pictures are uploaded
+    // again on another account, from then the one with the links of that upload. Read where each send is made.
+    let body = built.body;
     quotaModel = upstreamModelOf(body);
     pinnedAccount = built.uploadAccount || null;
     contextPrefixKey = built.contextPrefixKey || null;
+    uploads = built.uploads || [];
 
     // Sin tools el contexto puede compactarse si el adjunto falla; con tools NO: un agente
     // que ve una fraccion del historial repite lo hecho, asi que sale 529 reintentable.
@@ -2947,8 +2995,23 @@ const handleAnthropicMessages = async (req, res) => {
       return sendChatRequest(body, {
         ...upstreamOptions,
         ...(refusedSessions.length ? { excludeEmails: [...refusedSessions] } : {}),
-        ...(built.uploadAccount ? { currentAccount: built.uploadAccount } : {})
+        // The request's pictures were uploaded from this account's page: its chat is made on
+        // it too (Qwen2API-fjk) — since Qwen2API-h4n from the account of their upload again, where the
+        // notice had them uploaded on another. A request that uploaded nothing names no account here.
+        ...(pinnedAccount ? { currentAccount: pinnedAccount } : {})
       });
+    };
+    // Since Qwen2API-h4n (2026-12-02): the pictures of the request, uploaded again on the next account for the
+    // model — for the notice on the account of its upload (utils/whole-answer-retry.js#run; the stream's switch
+    // asks the same inside its stream, where message_start is out already). Null where nothing was done: the
+    // notice is answered as it was. From here the request is that other account's: the next send names it, and
+    // the body carries the new links.
+    const rehome = async (notice) => {
+      const moved = await uploadAgain({ uploads, account: pinnedAccount, model: upstreamModelOf(body), client }, notice);
+      if (!moved) return null;
+      body = moved.body(body);
+      pinnedAccount = moved.account;
+      return { account: moved.account, body };
     };
     // What the catch outside needs to know of the request's answer — which account served it, and what it
     // reused —, kept for every attempt: of a refusal too, which returns before the handlers see it.
@@ -2990,12 +3053,16 @@ const handleAnthropicMessages = async (req, res) => {
         toolSchemas,
         requestBody: body,
         currentAccount,
-        // Since Qwen2API-0mj (2026-11-30): no other account can serve this request — the stream's switch for the
-        // daily-limit notice is not made.
+        // Since Qwen2API-0mj (2026-11-30): no other account can serve this request — the stream's failover of a
+        // mid-stream break is not made (Qwen2API-m2o), and for the daily-limit notice it is switched once, with
+        // its pictures uploaded again on another account (Qwen2API-h4n): `rehomeUploads` below.
         accountPinned: pinnedAccount !== null,
         // Since Qwen2API-jy9 (2026-11-30): the request's retry, asked of every switch the stream makes for the
         // daily-limit notice — whether it has one left, under the ceiling and by the age of the request.
         wholeAnswerRetry: wholeAnswer,
+        // Since Qwen2API-h4n (2026-12-02): for the stream's own switch — the pictures of a request bound to the
+        // account of its upload, uploaded again on another account, as `rehome` says of it.
+        rehomeUploads: rehome,
         upstreamOptions,
         client
       };
@@ -3013,7 +3080,9 @@ const handleAnthropicMessages = async (req, res) => {
     // when this returns: delivered, or answered with the failure of its second attempt, or gone with its
     // client. With a stream (Qwen2API-6qx) the retry takes only a first attempt that died before a byte of it
     // reached the client.
-    await wholeAnswer.run({ send, refused: refuse, answer: deliver });
+    // Since Qwen2API-h4n (2026-12-02): `rehome` with it — the pictures of a request bound to the account of its
+    // upload, uploaded again on another account for the notice on that one.
+    await wholeAnswer.run({ send, refused: refuse, answer: deliver, rehome });
   } catch (error) {
     // The client went away and the upstream was closed for it: nothing failed,
     // and there is nobody to answer with an error.
@@ -3066,6 +3135,10 @@ const handleAnthropicMessages = async (req, res) => {
     // El socket sobrevive a la peticion en keep-alive: que se cierre despues no es
     // este cliente yendose.
     client.dispose();
+    // Since Qwen2API-h4n (2026-12-02): the pictures the request uploaded, kept with their bytes for another
+    // account's upload — nobody's now: they went up again, or the request is over without the switch.
+    if (Array.isArray(uploads)) uploads.length = 0;
+    uploads = null;
   }
 };
 

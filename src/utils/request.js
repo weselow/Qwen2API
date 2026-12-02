@@ -687,6 +687,32 @@ const externalizeOversizedAgentContext = async (
 }
 
 /**
+ * Since Qwen2API-h4n (2026-12-02): what a request is answered when every account with a valid token is out of its
+ * model — the 429 of the quota with the wait of the soonest mark —, or null where the quota is not what leaves no
+ * account. It was sendChatRequest's own branch, and is a function of its own for one more caller: the upload switch
+ * of a request bound to the account of its upload (utils/upload-switch.js) takes the next account itself, before
+ * any send, and says the same refusal when there is none.
+ * @param {string|null} model - The upstream model of the request (upstreamModelOf)
+ * @returns {object|null} As sendChatRequest answers a refusal; null when the quota keeps no account from the request
+ */
+const quotaRefusalFor = (model) => {
+    // Since Qwen2API-0mj (2026-11-30): every account with a valid token is out of the request's model
+    // (account-rotator.js#quotaWaitMs) — the day's limit, met on each of them. The client gets the 429 of
+    // the quota with the wait, as it does when the limit is met in the answer: not a 503 without a wait,
+    // which an agent client retries at once against the same wall, once per account.
+    const quotaWaitMs = accountManager.quotaWaitMsFor(model)
+    if (quotaWaitMs === null) return null
+    const retryAfter = Math.max(1, Math.ceil(quotaWaitMs / 1000))
+    logger.warn(`模型 ${model || '*'} 的额度在所有可用账户上已用尽，最早 ${retryAfter} 秒后恢复`, 'REQUEST')
+    return {
+        status: false,
+        response: null,
+        message: `Today's limit of ${model || 'the model'} is reached on every account; ask again after Retry-After, or switch to another model`,
+        failure: { rateLimited: true, overloaded: false, status: 429, retryAfter }
+    }
+}
+
+/**
  * 发送聊天请求
  * @param {Object} body - 请求体
  * @param {Object} [options] - Cuenta y continuidad de la solicitud
@@ -708,21 +734,8 @@ const sendChatRequest = async (body, options = {}) => {
     const currentToken = currentAccount ? currentAccount.token : null
 
     if (!currentToken) {
-        // Since Qwen2API-0mj (2026-11-30): every account with a valid token is out of the request's model
-        // (account-rotator.js#quotaWaitMs) — the day's limit, met on each of them. The client gets the 429 of
-        // the quota with the wait, as it does when the limit is met in the answer: not a 503 without a wait,
-        // which an agent client retries at once against the same wall, once per account.
-        const quotaWaitMs = accountManager.quotaWaitMsFor(model)
-        if (quotaWaitMs !== null) {
-            const retryAfter = Math.max(1, Math.ceil(quotaWaitMs / 1000))
-            logger.warn(`模型 ${model || '*'} 的额度在所有可用账户上已用尽，最早 ${retryAfter} 秒后恢复`, 'REQUEST')
-            return {
-                status: false,
-                response: null,
-                message: `Today's limit of ${model || 'the model'} is reached on every account; ask again after Retry-After, or switch to another model`,
-                failure: { rateLimited: true, overloaded: false, status: 429, retryAfter }
-            }
-        }
+        const refusal = quotaRefusalFor(model)
+        if (refusal) return refusal
         // 把具体原因（data.json 损坏 / 尚未初始化 / 没有账户）透传给客户端，
         // 否则调用方只能看到笼统的「Request failed」，排查要靠翻服务端日志
         const reason = accountManager.getUnavailableReason() || '无法获取有效的访问令牌'
@@ -1141,6 +1154,7 @@ module.exports = {
     sendChatRequest,
     generateChatID,
     refusedSessionAccount,
+    quotaRefusalFor,
     buildAgentContextLivePrompt,
     compactAgentContextFallback,
     externalizeOversizedAgentContext,
