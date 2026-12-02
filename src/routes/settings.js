@@ -5,6 +5,7 @@ const DataPersistence = require('../utils/data-persistence')
 const { adminKeyVerify } = require('../middlewares/authorization')
 const { logger } = require('../utils/logger')
 const { NAME_MAX_LENGTH, buildModelMap, parseModelMap, getUnmappedModels, forgetUnmapped } = require('../utils/model-map')
+const { keyClientsSnapshot } = require('../utils/key-clients')
 const { getLatestModels } = require('../models/models-map')
 
 const dataPersistence = new DataPersistence()
@@ -52,6 +53,13 @@ router.get('/settings', adminKeyVerify, async (req, res) => {
     unmappedModels: getUnmappedModels(),
     dataSaveMode: config.dataSaveMode
   })
+})
+
+// The addresses of the clients of every key, since the start of the process (Qwen2API-34s) — in memory,
+// so the page says from when it counts. Every key of the list is here, used or not; a key that was valid
+// when it came and is in the list no more stays with its clients.
+router.get('/keyClients', adminKeyVerify, (req, res) => {
+  res.json(keyClientsSnapshot({ keys: config.apiKeys, adminKey: config.adminKey }))
 })
 
 // 添加普通API Key

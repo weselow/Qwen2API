@@ -7,6 +7,12 @@ const { logger } = require('./utils/logger')
 const DataPersistence = require('./utils/data-persistence')
 const persistedSettings = require('./utils/persisted-settings')
 const app = express()
+// A client's address is one proxy step away (Qwen2API-34s: the addresses per API key). By the public domain
+// traefik stands before the application and writes the client's address into X-Forwarded-For: one step trusted,
+// req.ip is the last entry of that header — traefik's own — and nothing to the left of it. A client that comes
+// straight into the port (0.0.0.0:3000, docs/prod-hybrid-deploy.md) sends no such header, and req.ip is the
+// address of its socket. Nothing else reads req.ip: the limiter of the heavy endpoints counts by key.
+app.set('trust proxy', 1)
 const path = require('path')
 const fs = require('fs')
 const csrfTokens = new Tokens()
