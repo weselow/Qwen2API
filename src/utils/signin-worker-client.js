@@ -5,6 +5,7 @@ const store = require('./v2-session-store')
 const { SigninError } = require('./signin-error')
 const { accountRemoved, ACCOUNT_REMOVED } = require('./account-registry')
 const { resolveProxyUrl } = require('./proxy-helper')
+const { proxyLabelOf } = require('./proxy-label')
 
 /**
  * HTTP client for the signin-worker sidecar (jik.3). The worker owns real
@@ -13,9 +14,20 @@ const { resolveProxyUrl } = require('./proxy-helper')
  * Qwen2API-3ue.2 it also carries qwen.ai API calls into the account's resident
  * page (/egress) — streamed since Qwen2API-3ue.3 (egressStream) — and it
  * tells the worker when the app drops an account (Qwen2API-2l0, forgetAccount).
+ * Since Qwen2API-3bo a streamed call is ended by the caller's signal while the
+ * worker has not answered yet — closed, as a relay the app is done with is: the
+ * connection going is the worker's one word for the app giving a call up.
  *
- * Credentials travel only in request bodies over the internal network and
- * are never logged: error paths log worker status codes, never payloads.
+ * Credentials travel only in request bodies over the internal network and are
+ * never logged: error paths log worker status codes, never payloads. Since
+ * Qwen2API-byl they log the worker's message of a failure too — its first line,
+ * masked (workerSaid) — for that is where the browser's word of the failure
+ * stands, net::ERR_…: without it the wave of 2026-12-01 read the same whoever
+ * cut it, the proxy or qwen.ai.
+ *
+ * Since Qwen2API-byl every call of an account also says which proxy the account
+ * is behind, by the letter `v2-acc.sh state` prints for it (`proxyLabel`):
+ * the worker's lines of a failure name the proxy that way and no other.
  */
 
 // Worker error codes -> public sign-in error codes.
@@ -35,6 +47,65 @@ const CODE_FOR_WORKER_CODE = {
 // authenticate" — the caller should fall back to a full password sign-in.
 const SESSION_LOST_CODES = new Set(['no_profile', 'session_expired'])
 
+// What the worker's message of a failure may not carry into a line of the app's log (Qwen2API-byl): an
+// address, the credentials of a URL, a Bearer or a JWT. The worker masks its own words before it sends them
+// (signin-worker/lib/net-failures.js); this is the second mask, for the app's log is the one that must hold.
+const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/g
+const USERINFO = /\/\/[^/\s@]+@/g
+const CREDENTIAL = /\bBearer\s+\S+|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{5,2048}/gi
+// Of what the worker said, the first line, and no more than this.
+const WORKER_SAID_CHARS = 160
+const WORKER_SAID_NOTHING = 'Signin worker rejected the request.'
+
+/**
+ * What the worker said of a failure, as a line of the app's log may show it
+ * (Qwen2API-byl): the first line, at most 160 characters, on one line, masked.
+ * Until 2026-12-01 a stub stood here whatever the worker had said, and with it
+ * the browser's word of the failure was lost on the way to the log.
+ * @param {*} message - `message` of the worker's answer
+ * @returns {string} the stub when the worker said nothing
+ */
+function workerSaid(message) {
+  if (typeof message !== 'string') return WORKER_SAID_NOTHING
+  const said = message.split(/\r?\n/, 1)[0]
+    .replace(USERINFO, '//<credential>@')
+    .replace(ADDRESS, '<address>')
+    .replace(CREDENTIAL, '<credential>')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ')
+    .trim().slice(0, WORKER_SAID_CHARS)
+  return said || WORKER_SAID_NOTHING
+}
+
+// The application's accounts, in the order /api/getAllAccounts lists them: by them the letter of a proxy is
+// counted (proxy-label.js). account.js says where to read them (setAccountList) — it cannot be required from
+// here, for it requires this module.
+let accountList = null
+
+/**
+ * Tell this module where the application's accounts are read (Qwen2API-byl).
+ * @param {() => Object[]} listAccounts - The accounts, in the order the application lists them
+ */
+function setAccountList(listAccounts) {
+  accountList = listAccounts
+}
+
+/**
+ * The letter of the account's proxy, for the worker's lines (Qwen2API-byl), when there is one to send.
+ * Nothing of it may cost a call: a list that cannot be read is as none.
+ * @param {Object} account
+ * @returns {Object} `{ proxyLabel }`, or `{}` when there is nothing to say
+ */
+function proxyLabel(account) {
+  if (!accountList) return {}
+  try {
+    const label = proxyLabelOf(account, accountList())
+    return label ? { proxyLabel: label } : {}
+  } catch {
+    return {}
+  }
+}
+
 function workerHeaders() {
     const headers = {}
     if (config.signinWorkerToken) headers.authorization = `Bearer ${config.signinWorkerToken}`
@@ -46,14 +117,15 @@ function workerHeaders() {
  * carrying the worker's own code (workerCode) for the log.
  * @param {Error & {response?: object}} error - As axios rejected it
  * @param {boolean} [timedOut] - A budget this module ran itself ran out
+ * @param {boolean} [cancelled] - The app's own signal ended the call (Qwen2API-3bo)
  */
-function workerFailure(error, timedOut = false) {
+function workerFailure(error, timedOut = false, cancelled = false) {
     if (error.response) {
         const code = error.response.data?.code
         const failure = new SigninError(
             CODE_FOR_WORKER_CODE[code] || 'signin_upstream_error',
             error.response.status >= 500 ? 502 : error.response.status,
-            'Signin worker rejected the request.',
+            workerSaid(error.response.data?.message),
             error.response.status
         )
         failure.sessionLost = SESSION_LOST_CODES.has(code)
@@ -68,6 +140,12 @@ function workerFailure(error, timedOut = false) {
         const failure = new SigninError('signin_transport_error', 502, 'Signin worker did not answer in time.')
         // Not a refusal: whatever the worker was asked goes on without the app.
         failure.timedOut = true
+        return failure
+    }
+    if (cancelled) {
+        // Not a fault of the worker's either (Qwen2API-3bo): the app ended the call itself, for a client that went away.
+        const failure = new SigninError('signin_transport_error', 502, 'Signin worker call cancelled.')
+        failure.cancelled = true
         return failure
     }
     return new SigninError('signin_transport_error', 502, 'Signin worker unreachable.')
@@ -126,6 +204,7 @@ async function acquireSession(email, password, account, { force = false } = {}) 
         email,
         password,
         proxy: resolveProxyUrl(account),
+        ...proxyLabel(account),
         ...(force ? { force: true } : {})
     })
     return { token: harvested.token, expiresAt: harvested.expiresAt, jar: store.jarFromCookies(harvested.cookies) }
@@ -140,7 +219,7 @@ async function acquireSession(email, password, account, { force = false } = {}) 
  */
 async function renewSession(email, account, { force = false } = {}) {
     refuseRemoved(email)
-    const payload = { email, proxy: resolveProxyUrl(account) }
+    const payload = { email, proxy: resolveProxyUrl(account), ...proxyLabel(account) }
     if (force) payload.force = true
     const harvested = await callWorker('/renew', payload)
     return { token: harvested.token, expiresAt: harvested.expiresAt, jar: store.jarFromCookies(harvested.cookies) }
@@ -209,7 +288,7 @@ const EGRESS_OPEN_MARGIN_MS = 60000
 async function egress(email, account, { url, method = 'POST', headers = {}, body, timeoutMs = 30000 }) {
     refuseRemoved(email)
     const answer = (await postWorker('/egress', {
-        email, url, method, headers, body, timeoutMs, proxy: resolveProxyUrl(account)
+        email, url, method, headers, body, timeoutMs, proxy: resolveProxyUrl(account), ...proxyLabel(account)
     }, timeoutMs + config.signinWorkerTimeoutMs + EGRESS_OPEN_MARGIN_MS)).data
     if (!Number.isInteger(answer?.status) || typeof answer.body !== 'string' || !Array.isArray(answer.cookies)) {
         throw new SigninError('signin_upstream_error', 502, 'Signin worker returned a malformed egress.')
@@ -286,7 +365,7 @@ async function* relayFrames(relay) {
  * (workerFailure) — which needs the worker's JSON, and to a streamed call
  * the worker sends that as a stream too.
  */
-async function streamWorkerFailure(error, timedOut) {
+async function streamWorkerFailure(error, timedOut, cancelled = false) {
     const body = error.response?.data
     if (body && typeof body[Symbol.asyncIterator] === 'function') {
         const chunks = []
@@ -304,7 +383,7 @@ async function streamWorkerFailure(error, timedOut) {
             error.response.data = null
         }
     }
-    return workerFailure(error, timedOut)
+    return workerFailure(error, timedOut, cancelled)
 }
 
 /**
@@ -320,6 +399,13 @@ async function streamWorkerFailure(error, timedOut) {
  * `close()`, destroys the connection, and the worker aborts the fetch inside
  * the page when it sees it go.
  *
+ * Since Qwen2API-3bo (2026-12-01) `signal` does the same while there is no
+ * relay to close yet — until the worker answers, and its answer is qwen.ai's
+ * head (signin-worker/server.js#relayEgress): the connection goes, and the
+ * worker, seeing it go, cuts the request inside the page instead of keeping
+ * the page busy to the head on an answer nobody would read. Listened to until
+ * the relay is handed over; from there closing it is the caller's.
+ *
  * @param {string} email
  * @param {Object} [account] - Account (its proxy opens the page)
  * @param {Object} request - What egress() takes
@@ -328,12 +414,16 @@ async function streamWorkerFailure(error, timedOut) {
  * @param {number} [options.budgetMs] - How long the worker may take to start
  *   the relay; by default the call's silence budget, the worker's own budget
  *   and the page's open, as for egress()
+ * @param {AbortSignal} [options.signal] - Since Qwen2API-3bo (2026-12-01): the send's signal, a client that went away
+ *   (browser-egress.js#openCompletions). Aborting it while the relay is waited for ends the call and closes the
+ *   connection. Not listened to once the relay is handed over: `close()` from there
  * @returns {Promise<{frames: AsyncGenerator<Object>, close: () => void}>}
- * @throws {SigninError} the worker could not take the call; signin_account_removed —
- *   the app no longer has the account (refuseRemoved)
+ * @throws {SigninError} the worker could not take the call; the call was ended here, by the budget (`timedOut`) or by
+ *   the caller's signal (`cancelled`, Qwen2API-3bo); signin_account_removed — the app no longer has the account
+ *   (refuseRemoved)
  */
 async function egressStream(email, account, { url, method = 'POST', headers = {}, body, timeoutMs = 30000 },
-    { budgetMs } = {}) {
+    { budgetMs, signal } = {}) {
     refuseRemoved(email)
     const controller = new AbortController()
     let expired = false
@@ -341,10 +431,22 @@ async function egressStream(email, account, { url, method = 'POST', headers = {}
         expired = true
         controller.abort()
     }, budgetMs ?? (timeoutMs + config.signinWorkerTimeoutMs + EGRESS_OPEN_MARGIN_MS))
+    // Since Qwen2API-3bo (2026-12-01): the app's own signal, for a client that went away while the call was out. The
+    // worker answers with qwen.ai's head and nothing sooner, and takes no other word that the app gave the call up than
+    // the connection going (signin-worker/server.js#relayEgress): so it is closed while the relay is still waited for,
+    // and the request inside the page is cut at once — not left to wait the head out on an answer nobody would read
+    // (on prod, 29.11: 120–170 s).
+    let left = false
+    const onLeft = () => {
+        left = true
+        controller.abort()
+    }
+    if (signal?.aborted) onLeft()
+    else signal?.addEventListener('abort', onLeft, { once: true })
     let response
     try {
         response = await axios.post(`${config.signinWorkerUrl}/egress`, {
-            email, url, method, headers, body, timeoutMs, proxy: resolveProxyUrl(account), stream: true
+            email, url, method, headers, body, timeoutMs, proxy: resolveProxyUrl(account), stream: true, ...proxyLabel(account)
         }, {
             headers: workerHeaders(),
             responseType: 'stream',
@@ -353,9 +455,10 @@ async function egressStream(email, account, { url, method = 'POST', headers = {}
             signal: controller.signal
         })
     } catch (error) {
-        throw await streamWorkerFailure(error, expired)
+        throw await streamWorkerFailure(error, expired, left)
     } finally {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', onLeft)
     }
     const relay = response.data
     return {
@@ -369,6 +472,6 @@ async function egressStream(email, account, { url, method = 'POST', headers = {}
 }
 
 module.exports = {
-    acquireSession, renewSession, forgetAccount, egress, egressStream,
+    acquireSession, renewSession, forgetAccount, egress, egressStream, setAccountList,
     EGRESS_OPEN_MARGIN_MS, FORGET_TIMEOUT_MS
 }

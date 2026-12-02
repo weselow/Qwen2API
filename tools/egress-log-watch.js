@@ -11,7 +11,10 @@
  *   cat worker.log app.log | node tools/egress-log-watch.js      # any mix, any order
  *
  * Lines are told apart by their shape. It ends with a verdict and leaves its
- * code behind: 0 = OK, 1 = look at this, 2 = nothing to judge. It reads text
+ * code behind: 0 = OK, 1 = look at this, 2 = nothing to judge, and 3 = it fell
+ * of its own — a code of its own since Qwen2API-zps (2026-12-01), so what runs
+ * it can tell a verdict of LOOK from a run that said nothing (fetch-logs.sh
+ * keeps the logs on the host while the counter has not passed). It reads text
  * and does nothing else: no network, no container access of its own. What it
  * does not recognize among the app's errors is listed rather than dropped.
  *
@@ -29,6 +32,23 @@
  * closer than planned); and three of the app's own lines — an answer
  * that failed while the app handled it, and a call the app made again after
  * the relay broke — are counted as what they are, not listed as unknown.
+ *
+ * Since Qwen2API-byl (2026-12-01) the line of a failure on the road to
+ * qwen.ai — a page that did not open, a call the page reported as not getting
+ * through, a token refresh, a renewal — ends with what it was: the proxy the
+ * page is behind, by the letter `v2-acc.sh state` prints for it, and the
+ * browser's own word of the request, net::ERR_…. Until then it was a status
+ * and a time: the wave of 2026-12-01 — 85 minutes, twelve proxies, about every
+ * second call cut ≈8,15 s after it began — read the same whoever cut it. It is
+ * counted by proxy (`transport.proxy.`, the letter; `direct`; `?` when the
+ * application said none), by the browser's word (`transport.net.`, by its
+ * code: ERR_TUNNEL_CONNECTION_FAILED and ERR_PROXY_* are the proxy's;
+ * ERR_CONNECTION_RESET, ERR_CONNECTION_CLOSED, ERR_EMPTY_RESPONSE and
+ * ERR_HTTP2_* lie beyond it), and by where the line was said
+ * (`transport.line.`). A token renewed says its proxy too
+ * (`tokenRefresh.ok.proxy.`): a wave is told by the proxies that failed and
+ * stood in the same minutes. And the steps of a password sign-in are counted
+ * as the flow reaches them (`signinStep.`), with their times.
  *
  * Since Qwen2API-jk9 (2026-11-27) the two lines of a whole answer asked for
  * once more are counted the same way: one request whose first attempt died
@@ -118,15 +138,31 @@
  * line that says how many there were, counted apart like the notice's switches
  * (`app.sessionRefusedRetry.delivered`, `.switches`, `.multi`). The complaint of
  * the refused chats/new stays — it is of qwen.ai —, said with how many switches
- * to another account were made and how many requests were delivered after one. Of the worker: a refusal in the body of a 2xx
+ * to another account were made and how many requests were delivered by the switch's own answer. Of the worker: a refusal in the body of a 2xx
  * may end with qwen.ai's message in a bracket of its own (` — code unauthorized
  * (message: …)`); the code is read as it was, and the message goes into no
  * name of a counter.
+ *
+ * Since Qwen2API-zps (2026-12-01) the rule the whole retry reads by (Qwen2API-056)
+ * holds on the chats/new road too: a retry made for a chats/new that did not come
+ * back out of the page in time — the reason chats_new_timeout — takes the two
+ * lines written the moment before it, the worker's refusal of the call and the
+ * request module's «Qwen chat creation failed», and neither is named as a refusal
+ * while its client was told nothing of it (`app.wholeAnswerRetry.taken`,
+ * `.taken.delivered`, the same counters as the other road's). And it knows what
+ * became of a switch that had nowhere to start — a pool that a pass-over empties:
+ * the three lines the app writes then are its own words, counted
+ * (`app.switchNowhere.excluded`, `.tokens`, `.token`) and complained of nowhere —
+ * the refusal the switch was asked for is counted and said on its own road. And
+ * the line PR #91 brought — the retry the request had but was not made, its client
+ * gone while the first attempt was out — is counted
+ * (`app.wholeAnswerRetry.clientLeft`, the stream's with a word of its own), not
+ * listed as unknown.
  */
 
 // Terminal colors, as the logger writes them on a console.
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g')
-const WORKER_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z) (request|egress-stream|egress|resident-open|resident-close|resident-shutdown|token-refresh|resident-wait|page-load|renew|session|silent-renew|signin-worker|stopping|forget)\b ?(.*)$/
+const WORKER_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z) (request|egress-stream|egress|resident-open|resident-close|resident-shutdown|token-refresh|resident-wait|page-load|renew|session|silent-renew|signin-step|signin-worker|stopping|forget)\b ?(.*)$/
 const APP_LINE = /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[(ERROR|WARN|INFO|SUCCESS|DEBUG)\] \[([^\]]+)\] ?(.*)$/
 // The app's start-up record prints its flags as an object on the lines after
 // it, and its data save mode (src/server.js): where nothing is meant to be
@@ -167,6 +203,14 @@ const CHAT_REQUEST_FAILED = 'app.chatRequestFailed.'
 // So a retry of any other reason takes nothing: the nearest failure line before it in the log would be another
 // request's, for requests are logged as they interleave.
 const TAKES_A_FAILURE = 'upstream_5xx'
+// Since Qwen2API-zps (2026-12-01): the same rule on the other road that writes its failure lines before the retry
+// (TAKES_A_FAILURE). A retry made for a chats/new that did not come back out of the page in time — the reason
+// chats_new_timeout, the one a worker code of the call's own brings (src/utils/whole-answer-retry.js#reasonFor) —
+// follows two lines written the moment before it: the worker's refusal of the call, and the request module's
+// «Qwen chat creation failed». Taken, neither is named as a refusal: their client was told nothing of it. The
+// reason comes from one worker code's own, so the worker line that pairs with a taken refusal is one code's own too.
+const TAKES_CHATS_NEW = 'chats_new_timeout'
+const CHATS_NEW_TIMEOUT_CODE = 'egress_timeout'
 // How long before an app line a navigation's wait that ran out may lie and still be the reload
 // that cut the picture or the video the line is about: that long after the worker gave up
 // waiting, the app may still be writing its error (a slow reload).
@@ -237,7 +281,21 @@ const newReport = () => ({
     // Since Qwen2API-056 (2026-11-30): chat requests that failed and no whole retry has taken yet — the names of
     // their counters, the latest line last (TAKES_A_FAILURE); the lines taken, by the counter of the line; and how
     // many retries that took one are not delivered yet. Not printed as they are.
-    untaken: [], taken: new Map(), takenOpen: 0
+    untaken: [], taken: new Map(),
+    // How many retries that took a failure line are not delivered yet — by the reason the retry was begun for:
+    // a delivery closes one of its own reason, never another road's (TAKES_A_FAILURE, TAKES_CHATS_NEW).
+    takenOpen: { [TAKES_A_FAILURE]: 0, [TAKES_CHATS_NEW]: 0 },
+    // Since Qwen2API-zps (2026-12-01): the same of the chats/new road — the worker's refusal lines of the one code a
+    // chats_new_timeout retry follows (untakenWorkerChatsNew), and the pairs — the refusal's counter with the worker's
+    // line paired with it, or null where the call went without one — that no such retry has taken yet
+    // (untakenChatsNew). The worker's lines taken are subtracted from "the worker could not serve" as `taken` is
+    // from "chat request(s) failed". And a switch-nowhere run open: the three lines of a switch that had nowhere to
+    // start are written one after another (src/utils/account-rotator.js, src/utils/account.js,
+    // src/utils/request.js#sendChatRequest), and the run ends at the first line of the app's that is none of them.
+    untakenWorkerChatsNew: [], untakenChatsNew: [], takenWorker: new Map(), switchNowhere: false,
+    // Since Qwen2API-byl (2026-12-01): the steps of a password sign-in the flow reached, and for each how long it
+    // took to get there, in ms. Rendered apart, as a median and a longest. Not printed as they are.
+    signinSteps: new Map()
 })
 
 function bump(report, name, by = 1) {
@@ -383,6 +441,64 @@ function readRemovedEcho(report, level, message, at, opens) {
     return true
 }
 
+// Since Qwen2API-byl (2026-12-01) the line of a failure on the road to qwen.ai ends with what it was: ` — …`,
+// comma-separated — the proxy the page is behind by its letter (`proxy C`: the letter `v2-acc.sh state` prints
+// for it; `direct`; `proxy ?` when the application said nothing), the browser's word of a request that did not
+// get through (`net::ERR_… host/path`, said of the call's own, or of the page's as `page: …`), and otherwise the
+// first line of the error's message. The tail of a failed stream's line keeps what it said before — a refusal's
+// code —, and has the road's part after it, a dash of its own.
+const ROAD_START = / — (?=(?:proxy [A-Z?]|direct)(?:,|$))/
+const ROAD_ONLY = /^(?:proxy [A-Z?]|direct)(?:,|$)/
+const ROAD_PROXY = /(?:^|, )((?:proxy [A-Z?])|direct)(?=,|$)/
+// The browser's word of a request that did not get through — not net::ERR_ABORTED: that one is an aborted request,
+// taken by a navigation, by a script of the page or by the call's own timer when qwen.ai fell silent — a word of
+// the page's, not of the road (signin-worker/lib/net-failures.js).
+const ROAD_NET = /\bnet::(ERR_(?!ABORTED\b)[A-Z0-9_]+)/g
+// The worker's codes of a call that did not get through the page, or of a browser that would not run, are
+// `egress_failed`, `egress_timeout` and `browser_error` (signin-worker/lib/worker-errors.js). Of them, a line is a
+// failure on the road when the page itself reported a network error (`egress_failed`: the call's request failed in
+// the browser) or when the browser's word is on the line. `egress_timeout` and `browser_error` alone are none:
+// silence past a timer, a wedged renderer, a WAF page answering the auth form with 403 — whatever proxy they
+// name. Nor is a refusal of qwen.ai's, bad credentials, a page's own script.
+const onRoad = (code, road) => code === 'egress_failed' || saidNet(road)
+
+/**
+ * The tail of a line of failure, and its part about the road since Qwen2API-byl.
+ * @param {string} [tail] - What the line says after its first ` — `
+ * @returns {[?string, ?string]} what was said before the road's part, and the road's part; either may be null
+ */
+const splitRoad = tail => {
+    if (!tail) return [null, null]
+    // The road's part alone — a failed stream's line that says nothing of a refusal before it.
+    if (ROAD_ONLY.test(tail)) return [null, tail]
+    const at = tail.search(ROAD_START)
+    return at < 0 ? [tail, null] : [tail.slice(0, at) || null, tail.slice(at + 3)]
+}
+
+/** Whether the browser's word is on what a line says: a net::ERR_… code that is not ERR_ABORTED. (A pattern of its own, without the flag that counts.) */
+const ROAD_NET_AT = /\bnet::ERR_(?!ABORTED\b)[A-Z0-9_]+/
+const saidNet = road => Boolean(road) && ROAD_NET_AT.test(road)
+
+/**
+ * Count what a line of failure on the road says (Qwen2API-byl): the proxy — under `transport.proxy.`, by its
+ * letter, `direct` and `?` being names of their own —, the browser's word of it under `transport.net.`, by its
+ * code, and the line itself under `transport.line.`, by where it was said. Only of a failure on the road: a line
+ * that names a proxy and is none (a refused sign-in, a script of the page) counts for nothing here.
+ * @param {string} road - What the line says after its last dash
+ * @param {string} where - `request`, `stream`, `page`, `tokenRefresh` or `silentRenew`
+ * @param {boolean} isRoad - Whether the line is a failure on the road
+ */
+function readTransport(report, road, where, isRoad) {
+    if (!road || !isRoad) return
+    const proxy = ROAD_PROXY.exec(road)
+    if (proxy) {
+        const name = proxy[1]
+        bump(report, `transport.proxy.${name === 'direct' ? 'direct' : name === 'proxy ?' ? '?' : name.slice('proxy '.length)}`)
+    }
+    for (const found of road.matchAll(ROAD_NET)) bump(report, `transport.net.${found[1]}`)
+    bump(report, `transport.line.${where}`)
+}
+
 function readWorkerLine(report, event, detail, at) {
     report.lines.worker++
     let found
@@ -418,17 +534,23 @@ function readWorkerLine(report, event, detail, at) {
             else if ((found = /^(\S+) ([a-z_]+) \(\d+ ms\)( — (.+))?$/.exec(detail))) {
                 bump(report, `stream.failed.${found[2]}`)
                 // A stream that ended with an error is said the same of a 2xx answer that began as a refusal
-                // (Qwen2API-qic): counted beside its error, not instead of it.
-                const refusal = bodyRefusal(found[4])
+                // (Qwen2API-qic): counted beside its error, not instead of it. Since Qwen2API-byl the line ends
+                // with what the failure was, after the refusal's part (splitRoad).
+                const [refused, road] = splitRoad(found[4])
+                const refusal = bodyRefusal(refused)
                 if (refusal) bump(report, `stream.refused.${refusal.code}`)
+                readTransport(report, road, 'stream', onRoad(found[2], road))
             } else bump(report, 'unparsed.worker')
             return
         case 'request': {
             // The app's calls are POSTs to a route; anything else that reached the
-            // worker is listed under "other". The line ends with how long the call took.
-            if ((found = /^(\w+) (\S+) -> (\d{3}) (\d+)ms$/.exec(detail)) || (found = /^(\w+) (\S+) -> (\d{3}) /.exec(detail))) {
+            // worker is listed under "other". The line ends with how long the call took, and since Qwen2API-byl a
+            // failure's with what the failure was.
+            if ((found = /^(\w+) (\S+) -> (\d{3}) (\d+)ms(?: — (.+))?$/.exec(detail)) || (found = /^(\w+) (\S+) -> (\d{3}) /.exec(detail))) {
                 const route = found[1] === 'POST' && /^\/\w+$/.test(found[2]) ? found[2].slice(1) : 'other'
                 bump(report, `workerHttp.${route}.${found[3]}`)
+                // Since Qwen2API-byl a failure's line ends with what the failure was: its code first, then the road (readTransport).
+                readTransport(report, found[5], 'request', onRoad(found[5]?.split(',')[0], found[5]))
                 // An egress call the worker gave up on, by how long it waited (Qwen2API-jk9, Qwen2API-2ba): the
                 // line does not say which call it was, the time it took does — against the limits the app gives
                 // its calls (GENERATION_LIMIT_MS, COMPLETIONS_LIMIT_MS). A line without one is counted as it is.
@@ -450,14 +572,24 @@ function readWorkerLine(report, event, detail, at) {
             } else bump(report, 'unparsed.worker')
             return
         case 'resident-close':
-            if ((found = /^([a-z_]+) \(/.exec(detail))) bump(report, `pages.closed.${found[1]}`)
-            else bump(report, 'unparsed.worker')
+            if ((found = /^([a-z_]+) \((\d+) pages\)( — (.+))?$/.exec(detail))) {
+                bump(report, `pages.closed.${found[1]}`)
+                // A page that did not open, or whose navigation failed, says since Qwen2API-byl what the failure was: on the road
+                // when the browser's word is in it.
+                readTransport(report, found[4], 'page', saidNet(found[4]))
+            } else bump(report, 'unparsed.worker')
             return
         case 'token-refresh': {
-            // The page's token, renewed in place (Qwen2API-xun). Of a failure, why — by what the line says before the time it took.
-            if (/^ok \(/.test(detail)) bump(report, 'tokenRefresh.ok')
-            else if ((found = /^failed \((.+?), \d+ ms(?:, after a wait of \d+ ms)?\)$/.exec(detail))) {
+            // The page's token, renewed in place (Qwen2API-xun). Of a failure, why — by what the line says before the time it took;
+            // since Qwen2API-byl, of what it was after it (readTransport). A token renewed says behind which proxy since then.
+            if ((found = /^ok \(.+?(?:, after a wait of \d+ ms)?\)(?: — proxy ([A-Z]))?$/.exec(detail))) {
+                bump(report, 'tokenRefresh.ok')
+                if (found[1]) bump(report, `tokenRefresh.ok.proxy.${found[1]}`)
+            } else if ((found = /^failed \((.+?), \d+ ms(?:, after a wait of \d+ ms)?\)(?: — (.+))?$/.exec(detail))) {
                 bump(report, `tokenRefresh.failed.${/^(refused|network_error|timeout|aborted|page_error)/.exec(found[1])?.[1] || 'no answer'}`)
+                // On the road when the page reported a network error, or the browser's word is on the line; a refusal
+                // of qwen.ai's is not, nor is a timeout by itself.
+                readTransport(report, found[2], 'tokenRefresh', found[1].startsWith('network_error') || saidNet(found[2]))
             } else bump(report, 'unparsed.worker')
             return
         }
@@ -499,10 +631,25 @@ function readWorkerLine(report, event, detail, at) {
             else bump(report, 'unparsed.worker')
             return
         case 'silent-renew':
-            if ((found = /^failed \((\w+)\)/.exec(detail))) bump(report, `silentRenew.failed.${found[1]}`)
-            else if (/^ok/.test(detail)) bump(report, 'silentRenew.ok')
+            if ((found = /^failed \((\w+)\)(?: — (.+))?$/.exec(detail))) {
+                bump(report, `silentRenew.failed.${found[1]}`)
+                readTransport(report, found[2], 'silentRenew', saidNet(found[2]))
+            } else if (/^ok/.test(detail)) bump(report, 'silentRenew.ok')
             else bump(report, 'unparsed.worker')
             return
+        case 'signin-step': {
+            // A step of a password sign-in as the flow reached it (Qwen2API-byl), and how long it took to get there:
+            // the sign-ins of 2026-12-01 took 2,7 s longer than the day's before them, and no line said which step had grown.
+            if ((found = /^([^\d(]+?) \((\d+) ms\)(?: — proxy ([A-Z]))?$/.exec(detail))) {
+                // `/auth loaded` is authLoaded, `token read` is tokenRead: a name of a counter, each step its own.
+                const step = found[1].split(/[^a-z]+/i).filter(Boolean)
+                    .map((word, at) => (at ? word[0].toUpperCase() + word.slice(1) : word)).join('')
+                bump(report, `signinStep.${step}`)
+                if (found[3]) bump(report, `signinStep.${step}.proxy.${found[3]}`)
+                report.signinSteps.set(step, [...(report.signinSteps.get(step) || []), Number(found[2])])
+            } else bump(report, 'unparsed.worker')
+            return
+        }
         case 'signin-worker':
             if ((found = /\(browser: (.+)\)$/.exec(detail))) {
                 bump(report, 'worker.started')
@@ -542,14 +689,30 @@ function readAppLine(report, level, message, at) {
     const first = /^\S+/.exec(message)?.[0]
     if (first && !/[\p{L}\p{N}"'`]/u.test(first)) message = message.slice(first.length).trimStart()
     let found
+    // A switch-nowhere run is one line wide: the next line of the app's that is none of its three closes it
+    // (the run's lines are written one after another, one turn of the event loop — a line of the worker's
+    // between them, in one feed of both, leaves it as it was).
+    const nowhereOpen = report.switchNowhere
+    report.switchNowhere = false
     // The echo of the requests the app ended because their account was removed meanwhile (Qwen2API-u50):
     // read before the line is sorted, for the echo is not read as what it looks like — not a refusal of
     // chats/new, not an answer that failed, not a picture that failed, not an error nobody knows.
     if (readRemovedEcho(report, level, message, at, message.startsWith(REMOVED_REQUEST) && message.endsWith(')'))) return
     if ((found = /^Qwen chat creation failed: category=([a-z0-9_]+)/.exec(message))) {
         bump(report, `app.chatsNewRefused.${found[1]}`)
+        // Since Qwen2API-zps: a refusal a chats_new_timeout retry can take (TAKES_CHATS_NEW) — the one the worker's
+        // line of the code the retry reads (CHATS_NEW_TIMEOUT_CODE) came before, paired with it. A refused session
+        // throws before the worker's line, a call on the direct road writes none, and another code's line no retry
+        // of this reason follows: none of the three is kept as takeable — a pair taken that no retry of the road
+        // could have begun would hide a refusal a client read (src/utils/request.js, src/utils/browser-egress.js).
+        const worker = REFUSALS.includes(found[1]) ? undefined : report.untakenWorkerChatsNew.pop()
+        if (worker) report.untakenChatsNew.push({ refused: `app.chatsNewRefused.${found[1]}`, worker })
     } else if (message.includes('chats/new через signin-worker не прошёл')) {
-        bump(report, `app.workerRefused.chatsNew.${(/\(([a-z_]+)\)/.exec(message) || [null, 'unreachable'])[1]}`)
+        const name = `app.workerRefused.chatsNew.${(/\(([a-z_]+)\)/.exec(message) || [null, 'unreachable'])[1]}`
+        bump(report, name)
+        // Since Qwen2API-zps: the one code a chats_new_timeout retry follows (CHATS_NEW_TIMEOUT_CODE) — kept as
+        // one no such retry has taken yet, to pair with the «Qwen chat creation failed» line after it.
+        if (name.endsWith(`.${CHATS_NEW_TIMEOUT_CODE}`)) report.untakenWorkerChatsNew.push(name)
     } else if (message === '发送聊天请求失败' || message.startsWith('发送聊天请求失败: ')) {
         // Every attempt of a chat request failed (src/utils/request.js): its client got an error. Counted altogether,
         // and by what failed. The forms with a colon say it on the line; of the bare one it is the message, which
@@ -626,7 +789,17 @@ function readAppLine(report, level, message, at) {
             const line = report.untaken.pop()
             bump(report, 'app.wholeAnswerRetry.taken')
             report.taken.set(line, (report.taken.get(line) || 0) + 1)
-            report.takenOpen++
+            report.takenOpen[TAKES_A_FAILURE]++
+        }
+        // Since Qwen2API-zps (2026-12-01): the same on the chats/new road (TAKES_CHATS_NEW) — the nearest pair
+        // not taken yet is its own, the worker's line with it. Both are no longer named as refusals; the counters
+        // are the other road's own (app.wholeAnswerRetry.taken, .taken.delivered).
+        if (found[2] === TAKES_CHATS_NEW && report.untakenChatsNew.length) {
+            const pair = report.untakenChatsNew.pop()
+            bump(report, 'app.wholeAnswerRetry.taken')
+            report.taken.set(pair.refused, (report.taken.get(pair.refused) || 0) + 1)
+            report.takenWorker.set(pair.worker, (report.takenWorker.get(pair.worker) || 0) + 1)
+            report.takenOpen[TAKES_CHATS_NEW]++
         }
     } else if ((found = /^(非流式|流式)整体重试成功 \(原因: daily_limit_notice, (\d+) switch(?:es)?\)$/.exec(message))) {
         // ...and the answer reached the client, after as many switches for the daily-limit notice as the line
@@ -659,11 +832,20 @@ function readAppLine(report, level, message, at) {
         // the reason of the request's last attempt (utils/whole-answer-retry.js, `run`): upstream_5xx where the
         // retried answer came, or — where that answer was the daily-limit notice and the request was switched for it —
         // daily_limit_notice. A taken retry that ended in such a switch is not closed here, and reads as not delivered:
-        // the safer side, for a delivery read too many would hide what became of the request.
-        if (found[2] === TAKES_A_FAILURE && report.takenOpen > 0) {
-            report.takenOpen--
+        // the safer side, for a delivery read too many would hide what became of the request. Since Qwen2API-zps the
+        // chats/new road's reason closes its own too.
+        if ((found[2] === TAKES_A_FAILURE || found[2] === TAKES_CHATS_NEW) && report.takenOpen[found[2]] > 0) {
+            report.takenOpen[found[2]]--
             bump(report, 'app.wholeAnswerRetry.taken.delivered')
         }
+    } else if ((found = /^(非流式|流式)整体重试不需要 \(原因: client_left\)$/.exec(message))) {
+        // The retry the request had was not made: its client went away while the first attempt was out
+        // (src/utils/whole-answer-retry.js, CLIENT_LEFT; Qwen2API-zps, 2026-12-01 — the line PR #91 brought,
+        // which this tool did not know). No retry begun, so none counted: its own count, the stream's with a
+        // word of its own. The failure line the request module wrote before stays said — nothing reached a
+        // client that had left, and no complaint of this line's own.
+        bump(report, 'app.wholeAnswerRetry.clientLeft')
+        if (found[1] === '流式') bump(report, 'app.wholeAnswerRetry.stream.clientLeft')
     } else if (message.startsWith('聊天请求传输错误')) {
         // A call the app makes once more, nothing having reached its client yet (src/utils/request.js).
         bump(report, 'app.retried')
@@ -718,6 +900,21 @@ function readAppLine(report, level, message, at) {
         // in a row. Once per mark. Counted, and no complaint of this line's own — the refusals are counted and said
         // by the line of the chats/new that failed; this is what the app did about them. The account goes nowhere.
         bump(report, 'app.sessionRefused.cooldowns')
+    } else if (message === '没有未排除且可用的账户，停止重试') {
+        // A switch — a session's, or an agent turn's replacement — had nowhere to start: the accounts it passes
+        // over are all there were (src/utils/account-rotator.js#getNextAccount; Qwen2API-zps, 2026-12-01). The
+        // refusal the switch was asked for is counted and said on its own road, so no complaint of this line's
+        // own; the run's other two lines follow it, and read as its (nowhereOpen).
+        bump(report, 'app.switchNowhere.excluded')
+        report.switchNowhere = true
+    } else if (nowhereOpen && (message === '所有账户令牌都不可用' || message === '无法获取有效的访问令牌')) {
+        // The second and third lines of the switch-nowhere run (src/utils/account.js#getAccount,
+        // src/utils/request.js#sendChatRequest): part of the run the excluded line opened, no complaint of their
+        // own. Outside one they are the app's word that it has no account to send on at all — a fault of its
+        // own, left to the unknown errors below. The window stays open only where the third line is still owed —
+        // after the second; the third, or the run ending short of it, closes.
+        bump(report, `app.switchNowhere.${message === '所有账户令牌都不可用' ? 'tokens' : 'token'}`)
+        report.switchNowhere = message === '所有账户令牌都不可用'
     } else if (level === 'ERROR' || level === 'WARN') {
         bump(report, `app.unclassified.${level}`)
         // What the message is, without the account in it: a log owes nobody those.
@@ -783,20 +980,28 @@ function complaints(report) {
             // (src/utils/whole-answer-retry.js), and the client learns nothing of the refusal. The complaint stays,
             // for it is of qwen.ai and not of what the client got — said with what became of the switches: a begun
             // line is a switch, not a request (a request is switched once per account that refuses), and a delivered
-            // line is a request.
+            // line is a request. Since Qwen2API-zps the sentence says what the delivered count is, no more than it
+            // is: the delivered lines of this road are the ones whose reason is session_refused — the switch's own
+            // answer. A request switched for a session and delivered after a later death carries that death's
+            // reason on its delivered line, and is counted by no number of this complaint — the lines carry no
+            // request's name, and a count read wider than its reason would take another request's delivery for it.
             const switched = code === 'upstream_session_unauthorized' ? count('app.wholeAnswerRetry.session_refused') : 0
             why.push(`qwen.ai refused chats/new as ${code}: ${count(`app.chatsNewRefused.${code}`)}` +
-                (switched ? `; ${switched} switch(es) to another account, ${count('app.sessionRefusedRetry.delivered')} request(s) delivered after one` : ''))
+                (switched ? `; ${switched} switch(es) to another account, ${count('app.sessionRefusedRetry.delivered')} request(s) delivered by the switch's own answer` : ''))
         }
     }
     // Any other way chats/new failed (a 409 with no session, an answer of an unknown shape, a quota):
-    // in an hour through the pages there is no such thing as a harmless one.
-    const otherwise = [...report.counts.keys()]
-        .filter(name => name.startsWith(REFUSED_PREFIX) && !REFUSALS.includes(name.slice(REFUSED_PREFIX.length)))
-        .sort()
+    // in an hour through the pages there is no such thing as a harmless one. Since Qwen2API-zps a refusal a
+    // chats_new_timeout retry took (TAKES_CHATS_NEW) is not named here, as the other road's taken lines are not:
+    // its client was told nothing of it (report.taken holds both roads' taken lines).
+    const otherwise = [...report.counts]
+        .filter(([name]) => name.startsWith(REFUSED_PREFIX) && !REFUSALS.includes(name.slice(REFUSED_PREFIX.length)))
+        .map(([name, hits]) => [name, hits - (report.taken.get(name) || 0)])
+        .filter(([, hits]) => hits > 0)
+        .sort(([a], [b]) => a.localeCompare(b))
     if (otherwise.length) {
         why.push(`chats/new failed otherwise: ${
-            otherwise.map(name => `${name.slice(REFUSED_PREFIX.length)} ${count(name)}`).join(', ')}`)
+            otherwise.map(([name, hits]) => `${name.slice(REFUSED_PREFIX.length)} ${hits}`).join(', ')}`)
     }
     // A refusal qwen.ai put in the body of a 2xx (Qwen2API-0c6): invisible until the worker said it.
     // The name is egress.<path>.refused.<code>, and neither a path nor a code is without dots.
@@ -818,7 +1023,11 @@ function complaints(report) {
         why.push(`qwen.ai refused ${inStream.reduce((sum, [, hits]) => sum + hits, 0)} stream(s) in the body of a 2xx: ${
             inStream.map(([name, hits]) => `${name.slice('stream.refused.'.length)} ${hits}`).join(', ')}`)
     }
-    if (total(report, 'app.workerRefused.')) why.push(`the worker could not serve ${total(report, 'app.workerRefused.')} call(s)`)
+    // Since Qwen2API-zps a worker line a chats_new_timeout retry took with its refusal (TAKES_CHATS_NEW) is not
+    // named here either — the call the retry made once more is counted by `taken` above its refusal.
+    const workerServed = total(report, 'app.workerRefused.') -
+        [...report.takenWorker.values()].reduce((sum, hits) => sum + hits, 0)
+    if (workerServed > 0) why.push(`the worker could not serve ${workerServed} call(s)`)
     // What the app answers its client with when a page was reloaded under its answer, and the relay broke (Qwen2API-nch).
     // On the Anthropic route there is one handler for an answer with a stream and without: said as its own count.
     const failedAnswers = count('app.chatFailed') + count('app.wholeAnswerFailed') + count('app.anthropicFailed')
@@ -916,6 +1125,19 @@ function complaints(report) {
     if (count('pageLoad.packed')) why.push(`${count('pageLoad.packed')} page load(s) began closer than planned: the line was longer than its limit`)
     const died = PAGE_DEATHS.reduce((sum, reason) => sum + count(`pages.closed.${reason}`), 0)
     if (died) why.push(`${died} resident page(s) died (not evicted or shut down)`)
+    // Since Qwen2API-byl a failure on the road names the proxy, by its letter, and the browser's word of it. One on
+    // several proxies in one window is the shape of 2026-12-01 — 85 minutes, twelve proxies —, and what tells the
+    // proxy's from qwen.ai's is the word: said by both, the proxies and the words.
+    const roads = [...report.counts].filter(([name]) => name.startsWith('transport.proxy.'))
+    // A wave is several: on more than one proxy, or three and more failures. One or two on one proxy are said by the
+    // complaints above already, and are not made to look like a wave.
+    if (roads.length >= 2 || total(report, 'transport.line.') >= 3) {
+        const words = [...report.counts].filter(([name]) => name.startsWith('transport.net.'))
+        why.push(`${total(report, 'transport.line.')} failure(s) on the road to qwen.ai, on ${roads.length} prox${roads.length === 1 ? 'y' : 'ies'}: ${
+            roads.sort(([a], [b]) => a.localeCompare(b)).map(([name, hits]) => `${name.slice('transport.proxy.'.length)} ${hits}`).join(', ')}${
+            words.length ? `; the browser said: ${words.sort((a, b) => b[1] - a[1]).map(([name, hits]) => `${name.slice('transport.net.'.length)} ${hits}`).join(', ')}` : ''
+        }`)
+    }
     // What became of a removed account's browser profile (the worker's `forget` lines, readWorkerLine): one
     // that could not be removed stays on the disk, and a mark that could not be read leaves its profile for good.
     // Each count is said by its name, as the listing under "accounts forgotten" shows it.
@@ -986,8 +1208,31 @@ function render(report) {
             out.push(listing(report, prefix))
         }
     }
+    if (report.signinSteps.size) {
+        // The steps of a password sign-in (Qwen2API-byl): how many flows reached each, and how long it took to get
+        // there since the flow began — the median, and the longest. In the order of the flow; a step not of it, first.
+        const flow = ['begun', 'authLoaded', 'formReady', 'formFilled', 'submitted', 'leftAuth', 'tokenRead']
+        const place = step => (flow.includes(step) ? flow.indexOf(step) : -1)
+        out.push('password sign-ins, by step (flows that reached it; median and longest ms since the flow began)')
+        for (const step of [...report.signinSteps.keys()].sort((a, b) => place(a) - place(b))) {
+            const times = [...report.signinSteps.get(step)].sort((a, b) => a - b)
+            out.push(`    ${step}  ${times.length}; ${times[Math.floor(times.length / 2)]} / ${times[times.length - 1]}`)
+        }
+        // By proxy, by its letter: how many flows began behind one, and how many of them read their token.
+        const byProxy = step => [...report.counts]
+            .filter(([name]) => name.startsWith(`signinStep.${step}.proxy.`))
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([name, hits]) => `${name.slice(`signinStep.${step}.proxy.`.length)} ${hits}`).join(', ')
+        if (byProxy('begun') || byProxy('tokenRead')) {
+            out.push(`    by proxy — begun: ${byProxy('begun') || 'none'}; token read: ${byProxy('tokenRead') || 'none'}`)
+        }
+    }
     section('resident pages', 'pages.')
     section("the page's token, renewed in place", 'tokenRefresh.')
+    // Since Qwen2API-byl: a failure on the road to qwen.ai, by what its line says of it.
+    section('failures on the road to qwen.ai, by proxy (the letter of v2-acc.sh state; ? = the application named none)', 'transport.proxy.')
+    section('failures on the road, by the browser’s word', 'transport.net.')
+    section('failures on the road, by where the line was said', 'transport.line.')
     section('navigations that waited for the page’s streams', 'pageWait.')
     section('page loads that waited for a turn', 'pageLoad.')
     section('accounts forgotten: what became of their browser profiles', 'forget.')
@@ -1037,6 +1282,8 @@ module.exports = { summarize, render, complaints, plain }
 if (require.main === module) {
     main().catch(error => {
         console.error(error.stack || error)
-        process.exitCode = 1
+        // Its own code since Qwen2API-zps (2026-12-01): a run that fell is not a verdict of LOOK, and what runs
+        // it (fetch-logs.sh) keeps the logs while it has not passed — a verdict of LOOK or of NOTHING TO JUDGE is.
+        process.exitCode = 3
     })
 }

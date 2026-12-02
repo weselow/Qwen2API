@@ -29,6 +29,7 @@ const transport = require('../src/utils/impersonate-transport')
 const { generateChatID, sendChatRequest } = require('../src/utils/request')
 const { ChatCreationError, isWafChallengeError, resetChatChallengeBreaker } = require('../src/utils/upstream-error')
 const { consumeSSEStream } = require('../src/utils/sse')
+const { watchClient, isClientGone } = require('../src/utils/client-gone')
 const { text } = require('node:stream/consumers')
 const { logger } = require('../src/utils/logger')
 
@@ -563,7 +564,7 @@ test('an unauthorized chats/new is recovered inside the request: live reload, th
 
     assert.equal(await generateChatID(account.token, MODEL, account), 'chat-after-reload')
     assert.deepEqual(worker.routes(), ['/egress', '/renew', '/egress'])
-    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, force: true })
+    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, proxyLabel: 'direct', force: true })
     // The retry is the same call again, on the reloaded page: no Bearer of the app's on either.
     assert.deepEqual(worker.sent('/egress').map(bringsBearer), [false, false])
     // The retry's jar is folded in like any other answer.
@@ -718,7 +719,7 @@ test('still refused after the reload: one retry, then the failure; the full re-l
     assert.deepEqual(worker.routes(), ['/egress', '/renew', '/egress'])
 
     await until(() => worker.count('/session') === 1)
-    assert.deepEqual(worker.sent('/session')[0], { email: EMAIL, password: PASSWORD, proxy: null, force: true })
+    assert.deepEqual(worker.sent('/session')[0], { email: EMAIL, password: PASSWORD, proxy: null, proxyLabel: 'direct', force: true })
     await until(() => current()?.token === signedIn.token)
     assert.equal(account.token, tokenWith('initial'), 'an account the manager does not know is left alone')
     // The request kept its own failure; nothing was replayed directly.
@@ -738,7 +739,7 @@ test('a dead profile is re-logged in with the password before the retry', async 
 
         assert.equal(await generateChatID(account.token, MODEL, account), 'after-relogin', code)
         assert.deepEqual(worker.routes(), ['/egress', '/renew', '/session', '/egress'], code)
-        assert.deepEqual(worker.sent('/session')[0], { email: EMAIL, password: PASSWORD, proxy: null, force: true })
+        assert.deepEqual(worker.sent('/session')[0], { email: EMAIL, password: PASSWORD, proxy: null, proxyLabel: 'direct', force: true })
         assert.deepEqual(worker.sent('/egress').map(bringsBearer), [false, false])
         assert.equal(account.token, signedIn.token)
     }
@@ -1197,7 +1198,7 @@ test('an unauthorized direct chats/new invalidates the session and renews it liv
     await assert.rejects(generateChatID(account.token, MODEL, account), { code: 'upstream_session_unauthorized' })
     assert.equal(current(), undefined, 'the refused session leaves the store at once')
     await until(() => current()?.token === renewed.token)
-    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, force: true })
+    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, proxyLabel: 'direct', force: true })
     assert.equal(account.token, renewed.token)
     assert.equal(worker.count('/egress'), 0)
 })
@@ -1249,16 +1250,23 @@ function relay() {
         if (response) response.end()
         else finishing = true
     }
+    // The worker's watch for its app going, from the moment it takes the call and before it has anything to answer
+    // (Qwen2API-3bo): the connection going is its one word for the app giving the call up, qwen.ai's head there or not
+    // (signin-worker/server.js#relayEgress). The socket, not the response only: a server-side response does not emit
+    // 'close' under Bun, its socket does.
+    const watch = (res, req) => {
+        const gone = () => hangUp(res.writableEnded)
+        res.on('close', gone)
+        req?.socket?.on('close', gone)
+    }
     return {
-        // What the worker does with /egress {stream: true}: it owns the answer.
+        // The call taken, qwen.ai's head not answered yet: watched for the app going, answered nothing.
+        watch,
+        // What the worker does with /egress {stream: true} once qwen.ai answered its head: it owns the answer.
         open: (res, req) => {
             response = res
             res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-            // The connection going is what the worker watches too: a
-            // server-side response does not emit 'close' under Bun, its socket does.
-            const gone = () => hangUp(res.writableEnded)
-            res.on('close', gone)
-            req?.socket?.on('close', gone)
+            watch(res, req)
             for (const event of waiting.splice(0)) res.write(`${JSON.stringify(event)}\n`)
             if (finishing) res.end()
         },
@@ -1779,6 +1787,98 @@ test('the consumer letting go of the answer ends the relay: the app hangs up on 
     assert.deepEqual(worker.routes(), ['/egress', '/egress', '/egress', '/egress'])
 })
 
+// Since Qwen2API-056 (the observation of 29.11): until the answer was the reader's nobody ended the call — a page
+// went on waiting for qwen.ai's head for 120–170 s after its client was gone, busy all the while, on an answer
+// nobody would read. The send's signal (request.js#postChatRequest, utils/client-gone.js#signalForTheSend) ends
+// it: the app's wait ends at once in ClientGoneError, and the connection to the worker is closed — which is what
+// tells the worker to cut the fetch inside the page. Since Qwen2API-3bo it is closed as soon as the client is gone,
+// while the worker is still waiting for qwen.ai's head (it answers nothing sooner); until 3bo it closed when the
+// worker handed the relay over, at that head, and the page was busy to it. The worker's whole-answer call of
+// chats/new cannot be cancelled from the app: only the wait for it ends. A client as watchClient(req) makes one
+// (tests/client-gone.test.js), gone when the test says.
+const leavingRequest = () => {
+    let address = { address: '127.0.0.1', family: 'IPv4', port: 42424 }
+    const socket = Object.assign(new (require('node:events').EventEmitter)(), { destroyed: false, address: () => address })
+    const req = Object.assign(new (require('node:events').EventEmitter)(), { socket, aborted: false })
+    req.leave = () => { address = null }
+    return req
+}
+const ASKING = { pollMs: 5 }
+const gone = error => isClientGone(error)
+
+test('the client going away while the worker has answered nothing of the completions call yet — qwen.ai’s head still waited for: the send ends at once, and the app hangs up at once, the worker’s word to cut the fetch inside the page', { timeout: 10000 }, async () => {
+    config.completionsTransport = 'browser'
+    const account = givenAccount()
+    // The worker took the call and waits for qwen.ai's head: it answers the app nothing until the test says so.
+    const stream = relay()
+    let taking = null
+    worker.script.egress = body => (body.stream !== true
+        ? egress(chat('chat-1'))
+        : (res, req) => { taking = { res, req }; stream.watch(res, req) })
+    const req = leavingRequest()
+    const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
+    await until(() => taking !== null, 'the call reached the worker')
+
+    req.leave()
+
+    const error = await sending
+    assert.ok(gone(error), `ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+    // Since Qwen2API-3bo (2026-12-01): hung up on before the worker answered a word — the page's fetch is cut for it,
+    // not left to wait qwen.ai's head out (the 120–170 s of 29.11). Until 3bo the connection went with the hand-off, at
+    // that head.
+    assert.equal(await stream.hungUp, false)
+    assert.deepEqual(worker.routes(), ['/egress', '/egress'], 'chats/new, and the completions call — nothing more')
+    assert.deepEqual(logs, [], 'nothing failed: no line of an error or a warning')
+})
+
+test('the client going away while qwen.ai’s head is waited for: the relay is hung up on at once, and nothing failed', { timeout: 10000 }, async () => {
+    config.completionsTransport = 'browser'
+    const account = givenAccount()
+    // The worker hands the relay over at once; qwen.ai's head is what is waited for from there. The answer's head
+    // alone is written out — nothing is said until the test is —, which is what makes the relay the app's.
+    const stream = relay()
+    let opened = false
+    const open = stream.open
+    stream.open = (res, req) => { open(res, req); res.flushHeaders(); opened = true }
+    scripted(stream)
+    const req = leavingRequest()
+    const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
+    await until(() => opened, 'the relay is open')
+    // The app has the worker's answer under way and waits for its first event.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(completionsCalls().length, 1)
+
+    req.leave()
+
+    const error = await sending
+    assert.ok(gone(error), `ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+    assert.equal(await stream.hungUp, false, 'hung up on before the head: the page’s fetch is cut')
+    assert.deepEqual(worker.routes(), ['/egress', '/egress'], 'nothing more was asked')
+    assert.deepEqual(logs, [])
+})
+
+test('chats/new out on the page, qwen.ai silent: the send ends at once with the client’s leaving; the worker’s call goes on, and its answer, accepted, still marks the session', { timeout: 10000 }, async t => {
+    const account = givenAccount()
+    let answer = null
+    worker.script.egress = () => new Promise(resolve => { answer = () => resolve(egress(chat('chat-1'))) })
+    const marked = t.mock.method(sessionPersistence, 'markSessionAccepted')
+    const req = leavingRequest()
+    const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
+    await until(() => answer !== null, 'chats/new is out on the page')
+
+    req.leave()
+
+    const error = await sending
+    assert.ok(gone(error), `ClientGoneError, got ${error && error.code}: ${error && error.message}`)
+    assert.equal(worker.count('/egress'), 1, 'completions is not asked of a client that left')
+    assert.deepEqual(logs, [])
+    assert.equal(marked.mock.callCount(), 0, 'qwen.ai has said nothing yet')
+    // The worker's call is not the app's to cancel: its answer, when it comes, is kept as any other's.
+    answer()
+    await until(() => marked.mock.callCount() === 1, 'the late answer marked the session accepted')
+    assert.deepEqual(marked.mock.calls.map(call => call.arguments), [[EMAIL]])
+})
+
 test('a slow first frame is not waited for past the grace: the answer goes on as it is, refusal or not', { timeout: 10000 }, async () => {
     config.completionsTransport = 'browser'
     browserEgress.setTimingForTests({ firstFrameMs: 40 })
@@ -2079,7 +2179,7 @@ test('Qwen2API-jr9: a page logged out — chats/new is refused, the page is relo
     page.token = null
     assert.equal(await generateChatID(account.token, MODEL, account), 'chat-1')
     assert.deepEqual(worker.routes(), ['/egress', '/renew', '/egress'])
-    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, force: true })
+    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, proxyLabel: 'direct', force: true })
     assert.deepEqual(worker.sent('/egress').map(bringsBearer), [false, false])
     assert.equal(worker.count('/session'), 0)
 })
@@ -2094,7 +2194,7 @@ test('Qwen2API-jr9: refused again after the reload — one retry with no authori
     assert.deepEqual(worker.sent('/egress').map(bringsBearer), [false, false])
     // The re-login is not on the request's path, and it is one.
     await until(() => worker.count('/session') === 1)
-    assert.deepEqual(worker.sent('/session')[0], { email: EMAIL, password: PASSWORD, proxy: null, force: true })
+    assert.deepEqual(worker.sent('/session')[0], { email: EMAIL, password: PASSWORD, proxy: null, proxyLabel: 'direct', force: true })
     await until(() => current()?.token === tokenWith('signed-in'))
     assert.deepEqual(direct, [])
 })
@@ -2120,7 +2220,7 @@ test('Qwen2API-jr9: completions on a page logged out — refused, reloaded, exac
     }
     assert.deepEqual(worker.routes(), ['/egress', '/egress', '/renew', '/egress'])
     assert.deepEqual(worker.sent('/egress').map(bringsBearer), [false, false, false])
-    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, force: true })
+    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, proxyLabel: 'direct', force: true })
     assert.equal(worker.count('/session'), 0, 'a reload is all it took')
 })
 
@@ -2279,7 +2379,7 @@ test('egressJson: a session refused is recovered inside the call — live reload
     const response = await browserEgress.egressJson({ account, url: CHAT_INFO })
     assert.deepEqual(response.data, CHAT)
     assert.deepEqual(worker.routes(), ['/egress', '/renew', '/egress'])
-    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, force: true })
+    assert.deepEqual(worker.sent('/renew')[0], { email: EMAIL, proxy: null, proxyLabel: 'direct', force: true })
     // The retry rides the page's session, not a token of the store's.
     assert.deepEqual(worker.sent('/egress').map(bringsBearer), [false, false])
     assert.equal(current().token, tokenWith('renewed'))

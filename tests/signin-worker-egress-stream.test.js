@@ -930,6 +930,63 @@ test('the app closing its connection aborts the fetch inside the page, and the p
   assert.equal((await after.json()).status, 200)
 })
 
+test('the app closing its connection before qwen.ai answered the head of its stream aborts the fetch inside the page the same', { timeout: 10000 }, async t => {
+  // Since Qwen2API-3bo (2026-12-01): the app hangs up on a call its client stopped waiting for before the worker answered
+  // anything — the worker's answer is qwen.ai's head, and qwen.ai had said none (on prod, 29.11: a page was kept busy
+  // 120–170 s to a head nobody waited for). What the worker knows of it is its end of the connection going, as after the
+  // head: the fetch inside the page is cut at once, and said as cancelled.
+  const signer = fakeBrowser()
+  const { post, health, streamCall, dataDir, server } = await start(t, { signer })
+  const email = 'unwaited@example.invalid'
+  withProfile(dataDir, email)
+  // qwen.ai silent on its head: the fetch answers when it is aborted, as the browser makes one — with the abort's reason.
+  let signal = null
+  let asked = null
+  const reached = new Promise(resolve => { asked = resolve })
+  signer.script.fetch = (url, init) => new Promise((_, reject) => {
+    signal = init.signal
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    asked()
+  })
+  // The app's call, answered nothing yet.
+  const controller = new AbortController()
+  const pending = fetch(`http://127.0.0.1:${server.address().port}/egress`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...AUTH },
+    body: JSON.stringify({ email, ...streamCall }), signal: controller.signal
+  })
+  await reached
+
+  const lines = await logged(async lines => {
+    // The app going away is it closing the connection — nothing else it can say.
+    controller.abort()
+    await assert.rejects(pending, { name: 'AbortError' })
+    // Why the fetch's signal was aborted, as the page's fetch sees it; a page that takes no abort fails the test, not hangs it.
+    let timer
+    const none = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('the request inside the page was not aborted')), 3000) })
+    const reason = signal.aborted ? signal.reason : await Promise.race([
+      none,
+      new Promise(resolve => signal.addEventListener('abort', () => resolve(signal.reason), { once: true }))
+    ])
+    clearTimeout(timer)
+    // The worker's word for the app going away, and not a timeout.
+    assert.equal(reason, ABORT_REASON.cancelled)
+    await until(() => lines.some(line => /egress-stream .* cancelled \(/.test(line)), 3000)
+    return lines
+  })
+  assert.equal(lines.some(line => /egress-stream .* -> /.test(line)), false,
+    `no head was relayed, qwen.ai had said none:\n${lines.join('\n')}`)
+  assert.equal(lines.some(line => /egress-stream .* \((page_closed|browser_error|egress_\w+)/.test(line)), false,
+    `a cancelled stream is not a failure:\n${lines.join('\n')}`)
+
+  // The page is none the worse...
+  assert.equal((await health()).residentPages, 1)
+  assert.equal(signer.contexts[0].closed, false)
+  // ...and answers right after.
+  signer.script.fetch = async () => jsonResponse({ success: true })
+  const after = await post('/egress', { email, ...streamCall, stream: false })
+  assert.equal((await after.json()).status, 200)
+})
+
 test('the app giving up while its page is opening runs nothing there and holds nothing', { timeout: 10000 }, async t => {
   const signer = fakeBrowser()
   const { post, health, streamCall, dataDir, server } = await start(t, { signer, maxPages: 1 })
@@ -1526,7 +1583,9 @@ test('Qwen2API-qic: a stream that ends with an error after a 2xx answer that beg
   assert.equal(rest[0].code, 'egress_failed')
   assert.match(rest[0].message, /network_error/)
   assert.equal(rest[0].refusal, 'unauthorized')
-  assert.deepEqual(streamSaid(lines), ['egress-stream /api/v2/chat/completions egress_failed (N ms) — code unauthorized'])
+  // The line ends with what the worker was told of the account's road (Qwen2API-byl): nothing, here — and then with
+  // what the failure was, as the message's first line says of it.
+  assert.deepEqual(streamSaid(lines), ['egress-stream /api/v2/chat/completions egress_failed (N ms) — code unauthorized — proxy ?, In-page request failed (network_error: Failed to fetch).'])
   // The page is none the worse.
   assert.equal((await health()).residentPages, 1)
 })
@@ -1697,7 +1756,7 @@ test('Qwen2API-qic: a stream that falls silent after a 2xx answer began as a ref
   assert.equal(rest[0].code, 'egress_timeout')
   assert.equal(rest[0].refusal, 'unauthorized')
   assert.ok(Date.now() - since >= 190, 'the stream was cut before its silence ran out')
-  assert.deepEqual(streamSaid(lines), ['egress-stream /api/v2/chat/completions egress_timeout (N ms) — code unauthorized'])
+  assert.deepEqual(streamSaid(lines), ['egress-stream /api/v2/chat/completions egress_timeout (N ms) — code unauthorized — proxy ?, In-page request failed (timeout).'])
   // The page is none the worse.
   assert.equal((await health()).residentPages, 1)
 })
@@ -1841,7 +1900,7 @@ test('a script of the page cutting the stream’s request is the page’s fault,
   })
   // The relay ends, with the failure said by its name.
   assert.deepEqual(events.map(event => [event.type, event.code]), [['error', 'page_fault']])
-  assert.ok(said.some(line => /egress-stream \/api\/v2\/chat\/completions page_fault \(\d+ ms\)$/.test(line)), said.join('\n'))
+  assert.ok(said.some(line => /egress-stream \/api\/v2\/chat\/completions page_fault \(\d+ ms\) — proxy \?, In-page request failed \(aborted_in_page\)\.$/.test(line)), said.join('\n'))
   assert.equal(said.some(line => /cancelled/.test(line)), false, 'a cut request was logged as the app going away')
   assert.equal((await health()).residentPages, 1)
 })
