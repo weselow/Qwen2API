@@ -162,6 +162,14 @@ const reuploadNotMade = why => A.filter(x => x.l.endsWith(`附件重新上传未
 console.log('daily limit, pictures uploaded again on another account (Qwen2API-h4n): re-uploaded ' + reuploaded.length + ' (' + reuploadFiles + ' files) | the request\'s whole retry: begun ' + reuploadWhole.length + ', delivered ' + reuploadWholeOk.length +
   ' | not made: nothing kept ' + reuploadNotMade('nothing_kept') + ', no account ' + reuploadNotMade('no_account') + ', upload failed ' + reuploadNotMade('upload_failed'));
 console.log('  re-uploaded at: ' + times(reuploaded) + ' | delivered at: ' + times(reuploadWholeOk));
+// Since Qwen2API-v0t (2026-12-02): the upload's own error lines (src/utils/upload.js), the counter's
+// (tools/egress-log-watch.js) app.uploadFailed.* — the STS token call that failed after its retries,
+// and the flow's line that wraps every failure of an upload that went out (an STS failure is said
+// twice, by its step and by its flow). What the switch's upload_failed above points at.
+const uploadStsFailed = A.filter(x => /请求STS Token失败 \(重试: \d+\)$/.test(x.l));
+const uploadFlowFailed = A.filter(x => /文件上传流程失败$/.test(x.l));
+console.log('uploads failed (Qwen2API-v0t): the STS token call ' + uploadStsFailed.length + ' | the flow\'s line ' + uploadFlowFailed.length);
+console.log('  sts failed at: ' + times(uploadStsFailed) + ' | flow failed at: ' + times(uploadFlowFailed));
 // Since Qwen2API-27f (2026-12-01): a session qwen.ai refuses whatever sign-ins get. The lines are the counter's
 // (tools/egress-log-watch.js): the rotator's mark — app.sessionRefused.cooldowns, once per account put out of rotation
 // for half an hour after two sign-ins in a row whose session was refused —; and the request's whole retry made for
