@@ -325,6 +325,33 @@ test('hour-stats.js: the chats/new road the whole retry takes, a switch that had
     assert.match(empty, /retries not made, the client gone while the attempt was out \(client_left\): 0\n/)
 })
 
+test('hour-stats.js: the line of a refresh that failed ends with what the page said of it (Qwen2API-xt4) — tallied by what stands in its bracket, as before, and printed with the line, a sign over the code unit of the cut whole', t => {
+    const dir = scratch(t)
+    const stamp = '2026-11-28T10:00:00.000Z'
+    // The sign of the logger standing over the code unit 150 of the line — the tool prints a line of the worker from 11 to 150.
+    const head = `${stamp} token-refresh failed (refused, status 200, code Bad_Request, 900 ms) — proxy A (message: `
+    const sign = '🌐', tail = ' Invalid request header)'
+    const edge = head + 'm'.repeat(149 - head.length) + sign + tail
+    // By code units the cut keeps the sign's first half, alone; by code points the sign, whole.
+    assert.ok(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])$/.test(edge.slice(11, 150)), 'the sign stands over the code unit of the cut')
+    const maskedMessage = `${stamp} token-refresh failed (refused, status 401, code unauthorized, 12 ms) — proxy B (message: Login expired for <address> (<ip>); sign in again)`
+    fs.writeFileSync(path.join(dir, 'worker.masked.log'), [
+        edge,
+        maskedMessage,
+        // A line from before the image: as it was.
+        `${stamp} token-refresh failed (network_error, 8183 ms) — proxy C, net::ERR_CONNECTION_RESET auth.qwen.ai/api/v2/auths/refresh`
+    ].join('\n') + '\n')
+    fs.writeFileSync(path.join(dir, 'app.masked.log'), '')
+    const stats = run('hour-stats.js', [dir])
+    // The tally is by what stands in the bracket after the marker — the milliseconds as N: the message stands after it, and no key changes.
+    assert.match(stats, /token-refresh failed: 3\n {2}1 × \(refused, status 200, code Bad_Request, N ms\)\n {2}1 × \(refused, status 401, code unauthorized, N ms\)\n {2}1 × \(network_error, N ms\)\n/)
+    // Each line is printed from its 11th sign to its 150th, its message with it; the sign over the code unit of the cut comes out
+    // whole, and is not cut in half.
+    assert.ok(stats.includes(`    ${edge.slice(11, 149)}${sign}\n`), stats)
+    assert.ok(stats.includes(`    ${Array.from(maskedMessage).slice(11, 150).join('')}\n`), stats)
+    assert.equal(stats.includes('\uFFFD'), false, stats)
+})
+
 // Qwen2API-9gu, item 6 (2026-11-28): the start record of cpu-watch.js told the number of processors under the name
 // `hz`, which is a tick rate. It is `cpus` now. The script reads /proc, so it does not run outside Linux: the
 // record is taken out of the file and made as the script makes it.

@@ -35,6 +35,13 @@
  * Since Qwen2API-wuw (2026-12-03) what the log quotes of a text is cut by
  * code points (cut, below): a sign above U+FFFF is one sign, not two code
  * units, and half of one printed as U+FFFD.
+ *
+ * Since Qwen2API-xt4 (2026-12-03) the line of a token refresh qwen.ai refused
+ * says what it said of it, as the message of a refusal is shown (shownText,
+ * resident-pages.js#freshen) — and for that the page hands back of the message
+ * the window the masks look through (pageRefreshToken), not the ceiling of the
+ * line: what a cut took off before the masks ran, they did not know for a
+ * credential or an address.
  */
 
 const crypto = require('node:crypto')
@@ -549,7 +556,9 @@ function pageTokenState() {
  * @returns {Promise<object>} `{ ok: true, status, expiresAt, msLeft }` when the page now holds a
  *   token with time left; else `{ ok: false, status, code, reason, message? }` with `reason` one of
  *   'refused' (qwen.ai answered, and not with a token), 'network_error', 'timeout', 'aborted',
- *   'page_error'. `tookMs` always. The token is never in it.
+ *   'page_error'. `tookMs` always. The token is never in it. `message` — what qwen.ai said of a
+ *   refusal, or the browser's word of a page error —, as the worker's line may show it
+ *   (resident-pages.js#freshen): the window the masks look through, by code points.
  */
 function pageRefreshToken({ url, timeoutMs, sourceId, requestId }) {
     // The module's cut, by its line: this function runs in the page as its source, and reads nothing of the module.
@@ -645,9 +654,12 @@ function pageRefreshToken({ url, timeoutMs, sourceId, requestId }) {
                 return end({ ok: true, status, expiresAt, msLeft: expiresAt - Date.now() })
             }
             const said = data && typeof data === 'object' ? (data.details || data.message) : null
+            // The window the worker's masks look through — the number of the module's MASKED_BODY_CHARS, which this
+            // function cannot read —, and not the ceiling of the line (Qwen2API-xt4): a cut before the masks ran took
+            // the end off a credential, an address, and they did not know it for one. The worker shows it, masked.
             end({
                 ok: false, status, code, reason: 'refused',
-                ...(said || payload?.message ? { message: cut(String(said || payload.message), 0, 200) } : {})
+                ...(said || payload?.message ? { message: cut(String(said || payload.message), 0, 64 * 1024) } : {})
             })
         })
         xhr.addEventListener('error', () => end({ ok: false, status: 0, code: null, reason: 'network_error' }))
@@ -833,16 +845,23 @@ const LONG_NUMBER = /\d{7,}\b|\+\d+(?:[ -]\d+)+\b/g
 const QUOTED_MESSAGE_CHARS = 200
 
 /**
- * The message of a refusal (refusalMessage), as a log line may show it: one line, short, with no
- * address in it and nothing that looks like a credential. '' when there is none. A link goes whole,
- * before the addresses inside it would be read one by one.
+ * A message as a log line may show it: one line, short, with no address in it and nothing that
+ * looks like a credential. '' when there is none. A link goes whole, before the addresses inside
+ * it would be read one by one. Of a refusal of an answer the message is read where qwen.ai's travel
+ * (shownMessage); of a token refresh the page hands it back, through the window the masks look
+ * through (pageRefreshToken) — so that both lines show a message by the same masks, a cut of the
+ * line after them and never before (Qwen2API-xt4).
+ * @param {string} text - The message as it stands
  */
-const shownMessage = payload => quoted(masked(refusalMessage(payload))
+const shownText = text => quoted(masked(text)
     .replace(WEB_ADDRESS, '<url>')
     .replace(E_MAIL, '<address>')
     .replace(IPV6, token => (isIpv6(token) ? '<ip>' : token))
     .replace(IPV4, '<ip>')
     .replace(LONG_NUMBER, '<number>'), QUOTED_MESSAGE_CHARS).trim()
+
+/** The message of a refusal (refusalMessage), as a log line may show it (shownText). '' when there is none. */
+const shownMessage = payload => shownText(refusalMessage(payload))
 
 /**
  * What the log says of qwen.ai's whole answer beyond its status (Qwen2API-0c6).
@@ -1010,7 +1029,7 @@ function normalizeEgress(body, { chatOrigin, defaultTimeoutMs, maxTimeoutMs }) {
 module.exports = {
     pageCall, pageAbortStream, pageTokenState, pageRefreshToken, readFrontEndVersion, normalizeEgress,
     isChallengePage, isHtmlAnswer, answerNote, CODE_FOR_OUTCOME,
-    refusalMessage, shownMessage,
+    refusalMessage, shownMessage, shownText,
     ABORT_REASON, STREAM_CHANNEL, STREAM_ABORTS, PAGE_HEADERS, CHALLENGE_HEAD_BYTES,
     // What a stream that was refused in the body of a 2xx says of it (resident-pages.js#stream).
     streamRefusal, isJsonAnswer, REFUSAL_HEAD_BYTES,
