@@ -309,14 +309,16 @@ test('DEFECT 3: the CI job budget can contain the gate watchdog x attempts', () 
  * emits bytes that make grep declare the stream binary and print
  * "Binary file (standard input) matches" INSTEAD of the summary line, so that
  * file's whole contribution disappears. Measured: the sum came back 892 instead
- * of 1025 — off by exactly the 133 tests in that one file, silently, from the
+ * of 1025 — off by exactly the 134 tests in that one file, silently, from the
  * command whose entire job is to be the trustworthy second opinion.
  * ------------------------------------------------------------------------- */
 
 test('DEFECT 4: the per-file sum the gate hands you keeps grep -a', () => {
   assert.match(PER_FILE_SUM, /grep\s+-[a-zA-Z]*a/,
     'without -a, grep suppresses tool-prompt.test.js\'s summary line and the sum ' +
-    'silently loses 133 tests — the exact class of quiet under-count this gate exists to stop')
+    'silently loses 134 tests — the exact class of quiet under-count this gate exists to stop')
+  assert.match(PER_FILE_SUM, /LC_ALL=C\.UTF-8 grep\s+-[a-zA-Z]*a/,
+    'without the locale the gate images match byte by byte and the sum comes back empty (Qwen2API-3u3)')
   assert.match(PER_FILE_SUM, /--test-force-exit/)
   assert.match(PER_FILE_SUM, /s\+=\$3/, 'it must still sum the third column')
 })
