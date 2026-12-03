@@ -16,6 +16,8 @@
 #   bash /root/v2-media.sh pong     one text "pong" (the control: the working path is whole)
 #   bash /root/v2-media.sh image    POST /v1/images/generations
 #   bash /root/v2-media.sh video    POST /v1/videos (minutes: the client waits up to 25)
+#   MODEL=<model> in the environment asks for another model in doc and picmsg (Qwen2API-k21: the daily-limit
+#   notice is the word of qwen3.8-max; the exhaustion of 3.7-plus comes as a quota_frame, the road of cqe).
 #   bash /root/v2-media.sh doc      POST /v1/chat/completions: a context over the file threshold, with tools
 #   bash /root/v2-media.sh picmsg   POST /v1/chat/completions: a small png in the message
 #   bash /root/v2-media.sh close    docker restart of the worker: closes the account's page
@@ -132,7 +134,8 @@ const calls = {
   doc: () => ({
     path: "/v1/chat/completions",
     body: {
-      model: "qwen3.7-plus", stream: false,
+      // MODEL=<model> in the environment, qwen3.7-plus as it always was (Qwen2API-k21).
+      model: process.env.MODEL || "qwen3.7-plus", stream: false,
       messages: [{ role: "user", content: document() }],
       // DOC_PLAIN=1 in the environment sends the document without tools (27.11: the live check of l7x, "a document without tools").
       ...(process.env.DOC_PLAIN ? {} : { tools: [{ type: "function", function: { name: "noop", description: "Does nothing. Do not call it.", parameters: { type: "object", properties: {}, required: [] } } }] })
@@ -141,7 +144,8 @@ const calls = {
   picmsg: () => ({
     path: "/v1/chat/completions",
     body: {
-      model: "qwen3.7-plus", stream: false,
+      // MODEL=<model> in the environment, qwen3.7-plus as it always was (Qwen2API-k21).
+      model: process.env.MODEL || "qwen3.7-plus", stream: false,
       messages: [{
         role: "user",
         content: [
@@ -217,7 +221,7 @@ echo "containers: app=$Q worker=$W"
 # which stays on the host (mode 600) and is masked in what is shown.
 OUT=$(mktemp /root/.v2-media-out.XXXXXX)
 chmod 600 "$OUT"
-docker exec -e MODE="$MODE" -e PNG_OUT="${PNG_OUT:-}" "$Q" bun -e "$JS" > "$OUT" 2>&1
+docker exec -e MODE="$MODE" -e MODEL="${MODEL:-}" -e PNG_OUT="${PNG_OUT:-}" "$Q" bun -e "$JS" > "$OUT" 2>&1
 RC=$?
 URL=$(sed -n 's/^result url host: .* | full url: //p' "$OUT" | tail -n 1)
 if [ -n "$URL" ]; then printf '%s\n' "$URL" > "$LAST_URL"; chmod 600 "$LAST_URL"; fi
