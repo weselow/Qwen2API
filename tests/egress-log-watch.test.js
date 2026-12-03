@@ -254,6 +254,22 @@ test('an error this tool does not know is listed, without the account in it', ()
     assert.doesNotMatch(text, /a@example\.invalid/)
 })
 
+// Qwen2API-1g4 (2026-12-03): the shape of an error or a warning this tool does not know is cut by code points —
+// the first 160 signs, an emoji one of them. `slice` counted code units and cut a sign above U+FFFF in half.
+
+test('the shape of an error this tool does not know is cut by code points: a sign over the code unit 160 comes out whole (Qwen2API-1g4)', () => {
+    for (const sign of ['🌐', '\u{20000}']) {
+        const message = 'y'.repeat(159) + sign + ' tail'
+        // The sign stands over the code unit of the cut: by code units the shape keeps half of it.
+        assert.ok(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(message.slice(0, 160)))
+        const report = watch.summarize([appLine(7, 'ERROR', 'REQUEST', message)])
+        assert.deepEqual([...report.unknown.keys()], ['y'.repeat(159) + sign])
+        const { text } = watch.render(report)
+        assert.ok(text.includes(`    1x  ${'y'.repeat(159)}${sign}\n`), text)
+        assert.ok(!text.includes('\uFFFD'))
+    }
+})
+
 test('the worker\'s own HTTP answers are counted, and not held against it', () => {
     const lines = [
         `${at(5)} request POST /renew -> 422 3ms`,
