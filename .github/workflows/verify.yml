@@ -97,7 +97,7 @@ jobs:
     # generate varies with the Node version. A file gets WORKER_TESTS_TIMEOUT_MS,
     # and the job is given room for every file to run to the end of it.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
         with:
