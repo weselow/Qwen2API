@@ -356,105 +356,54 @@ DATA_SAVE_MODE=none
 
 ## 📁 Структура проекта
 
+Здесь — ключевые пути, а не полный список файлов. Что входит в блок и почему:
+
+- весь верхний уровень репозитория, кроме скрытых точкой записей (`.github/`, `.env.example` и т. п.);
+- внутри каталогов — точки входа, подкаталоги и их роль. Отдельные файлы не перечислены: в `src/utils/`, `tests/`, `tools/` их десятки, они часто меняются, и список в README стареет раньше, чем его правят;
+- то, что появляется только при сборке или в работе (`public/dist/`, `data/data.json`, `caches/`, `logs/`), в репозиторий не входит и здесь не показано.
+
+Полный и всегда актуальный список файлов — `git ls-files`.
+
 ```
 Qwen2API/
-├── README.md
+├── src/                             # Бэкенд: сервер API на Express — запускается на Bun, остаётся совместимым с Node
+│   ├── server.js                    # Точка входа
+│   ├── config/                      # Конфигурация: переменные окружения, ключи API
+│   ├── routes/                      # HTTP-маршруты API
+│   ├── controllers/                 # Обработка запросов: чат, CLI-чат, изображения и видео, модели, Anthropic
+│   ├── middlewares/                 # Авторизация, middleware чата, загрузка файлов
+│   ├── models/                      # Сопоставление имён моделей
+│   └── utils/                       # Остальная логика бэкенда: аккаунты и их ротация, сессии, агентный режим, транспорт к upstream, журналирование
+├── public/                          # Панель — веб-интерфейс (Vue 3, Vite, Tailwind CSS); результат сборки — public/dist/
+│   ├── src/                         # Исходный код панели
+│   │   ├── main.js                  # Точка входа панели
+│   │   ├── views/                   # Страницы панели, по файлу .vue на страницу
+│   │   ├── components/              # Компоненты панели: переключатель языка, графики статистики
+│   │   ├── locales/                 # Языки интерфейса: en, ru, zh
+│   │   └── routes/                  # Маршруты панели и проверка ключа API
+│   ├── index.html                   # Входная страница
+│   ├── public/                      # Статика панели (favicon.svg)
+│   └── package.json                 # Зависимости панели — ставятся отдельно: bun install --cwd public
+├── signin-worker/                   # Сервис входа в аккаунты — отдельный пакет со своим образом (docs/signin-worker.md)
+│   ├── server.js                    # Точка входа
+│   ├── lib/                         # Логика сервиса
+│   └── Dockerfile                   # Образ сервиса: Node 20, Playwright, headless Chromium
+├── docker/                          # Dockerfile — образ сервера; docker-compose.yml — базовый стенд, docker-compose.*.yml — его варианты (redis, dev, dns, prod, signin и др.); *.env.example — образцы переменных для них
+├── scripts/                         # fingerprint-injector.js — внедрение отпечатка браузера
+├── data/                            # data_template.json — образец файла данных аккаунтов
+├── tests/                           # Набор тестов (node:test); прогон — npm test, гейт tools/test-gate.js
+├── tools/                           # Служебные скрипты: тестовый гейт (gate-image/), мутатор (mutate.js), сборка бинарника и релиза, скрипты хоста производства (prod-host/), диагностика
+├── docs/                            # Проекты, инструкции и журнал работ (worklog/); images/ — снимки для README
+├── package.json                     # Зависимости и скрипты бэкенда
 ├── bun.lock                         # Фиксация зависимостей Bun
-├── package.json
-│
-├── docker/                          # Директория конфигурации Docker
-│   ├── Dockerfile
-│   ├── docker-compose.yml
-│   └── docker-compose-redis.yml
-│
-├── caches/                          # Директория файлов кэша
-├── data/                            # Директория файлов данных
-│   ├── data.json
-│   └── data_template.json
-├── scripts/                         # Директория скриптов
-│   └── fingerprint-injector.js      # Скрипт инъекции отпечатка браузера
-│
-├── src/                             # Директория исходного кода бэкенда
-│   ├── server.js                    # Главный файл сервера
-│   ├── config/
-│   │   └── index.js                 # Файл конфигурации
-│   ├── controllers/                 # Директория контроллеров
-│   │   ├── chat.js                  # Контроллер чата
-│   │   ├── chat.image.video.js      # Контроллер генерации изображений/видео
-│   │   ├── cli.chat.js              # Контроллер CLI-чата
-│   │   └── models.js                # Контроллер моделей
-│   ├── middlewares/                 # Директория middleware
-│   │   ├── authorization.js         # Middleware авторизации
-│   │   └── chat-middleware.js       # Middleware чата
-│   ├── models/                      # Директория моделей
-│   │   └── models-map.js            # Конфигурация сопоставления моделей
-│   ├── routes/                      # Директория маршрутов
-│   │   ├── accounts.js              # Маршруты аккаунтов
-│   │   ├── chat.js                  # Маршруты чата
-│   │   ├── cli.chat.js              # Маршруты CLI-чата
-│   │   ├── models.js                # Маршруты моделей
-│   │   ├── settings.js              # Маршруты настроек
-│   │   └── verify.js                # Маршруты верификации
-│   └── utils/                       # Директория утилит
-│       ├── account-rotator.js       # Ротатор аккаунтов
-│       ├── account.js               # Управление аккаунтами
-│       ├── chat-helpers.js          # Вспомогательные функции чата
-│       ├── cli.manager.js           # Менеджер CLI
-│       ├── cookie-generator.js      # Генератор Cookie
-│       ├── data-persistence.js      # Персистентность данных
-│       ├── fingerprint.js           # Генерация отпечатка браузера
-│       ├── img-caches.js            # Кэш изображений
-│       ├── logger.js                # Утилита логирования
-│       ├── precise-tokenizer.js     # Точный токенизатор
-│       ├── proxy-helper.js          # Вспомогательные функции прокси
-│       ├── redis.js                 # Подключение к Redis
-│       ├── request.js               # Обертка HTTP-запросов
-│       ├── setting.js               # Управление настройками
-│       ├── ssxmod-manager.js        # Менеджер параметров ssxmod
-│       ├── token-manager.js         # Менеджер токенов
-│       ├── tools.js                 # Обработка вызова инструментов
-│       └── upload.js                # Загрузка файлов
-│
-└── public/                          # Директория фронтенд-проекта
-    ├── dist/                        # Скомпилированные фронтенд-файлы
-    │   ├── assets/                  # Статические ресурсы
-    │   ├── favicon.svg
-    │   └── index.html
-    ├── src/                         # Исходный код фронтенда
-    │   ├── App.vue                  # Главный компонент приложения
-    │   ├── main.js                  # Точка входа
-    │   ├── style.css                # Глобальные стили
-    │   ├── assets/                  # Статические ресурсы
-    │   │   └── background.mp4
-    │   ├── components/              # Директория компонентов
-    │   │   ├── LangSwitcher.vue     # Переключатель языка
-    │   │   ├── StatsAccountCard.vue # Карточка аккаунта страницы статистики
-    │   │   ├── StatsBarChart.vue    # Столбчатая диаграмма страницы статистики
-    │   │   ├── StatsTotals.vue      # Итоги страницы статистики
-    │   │   └── SvgSparkline.vue     # Мини-график SVG (спарклайн)
-    │   ├── locales/                 # Файлы языков интерфейса
-    │   │   ├── en.json              # Английский
-    │   │   ├── ru.json              # Русский
-    │   │   └── zh.json              # Китайский
-    │   ├── routes/                  # Конфигурация маршрутизации
-    │   │   └── index.js
-    │   ├── utils/                   # Директория утилит
-    │   │   └── format.js            # Компактное форматирование чисел (415575 → 415k)
-    │   └── views/                   # Компоненты страниц
-    │       ├── auth.vue             # Страница авторизации
-    │       ├── dashboard.vue        # Панель управления
-    │       ├── settings.vue         # Страница настроек
-    │       ├── statistics.vue       # Страница статистики
-    │       ├── clients.vue          # Клиенты по ключам (адреса клиентов каждого ключа API)
-    │       └── chat.vue             # Проверка ChatCompletion API
-    ├── package.json                 # Конфигурация фронтенд-зависимостей
-    ├── bun.lock                     # Фиксация зависимостей Bun
-    ├── index.html                   # Входной HTML фронтенда
-    ├── postcss.config.js            # Конфигурация PostCSS
-    ├── tailwind.config.js           # Конфигурация TailwindCSS
-    ├── vite.config.js               # Конфигурация сборки Vite
-    └── public/                      # Публичные статические ресурсы
-        └── favicon.svg
+├── docker-compose.local.yml         # Локальный стенд форка: новый код против старого
+├── eslint.config.mjs                # Конфигурация ESLint
+├── vercel.json                      # Сборка и деплой на Vercel
+├── AGENTS.md                        # Инструкции для агентов: трекер bd, тестовый гейт, мутатор, закрытие сессии
+├── CLAUDE.md                        # Заметки форка: обзор, стек, деплой, правила работы
+├── README.md                        # README на китайском
+├── README-en.md                     # README на английском
+└── README-ru.md                     # README на русском
 ```
 
 ## 📖 API-документация
