@@ -258,3 +258,117 @@ test('parseArgs: defaults target the population the numbering fix is aimed at', 
   assert.equal(o.strata, 'gap')
   assert.equal(o.perTarget, 3)
 })
+
+// Qwen2API-r0b (2026-12-03): the two caps of the harness count CODE POINTS. A sign above U+FFFF is two
+// code units, and `slice` counts code units: until now a sign on the edge of --result-cap or --think-cap
+// went into the request — the body of /v1/messages, the one place of its class that changes what the
+// model sees — as half of itself, which `JSON.stringify` writes as an escape (`\ud83d`, the first half of
+// 📝) and the model reads for litter. The caps and their numbers are as they were; what they count is
+// signs. Run against the files of main dbaf4a7, the tests with a sign above U+FFFF are red there; the
+// control of the BMP and the loose half are green on both trees.
+
+// Signs above U+FFFF: one of the app's logger, one of the plane 2.
+const CAP_SIGNS = [['📝 of the logger', '\u{1F4DD}'], ['a sign of the plane 2', '\u{20000}']]
+const LONE_HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+// What `JSON.stringify` makes of a loose half; a whole sign is written as it is.
+const ESCAPED_HALF = /\\ud[89a-f][0-9a-f]{3}/i
+const NO_TRUNCATION = { truncatedResults: 0, truncatedThinking: 0, droppedThinking: 0 }
+
+// A recorded turn up to a repeat of a Read of /a: the tool result of the first call and the thinking
+// before the repeat are what the caps cut. Returns what they became and the body of the request as
+// `post` writes it — the messages buildMessages returns, stringified.
+const replayed = (result, thinking, caps = {}) => {
+  const parsed = {
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'go' }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'Read', input: { file_path: '/a' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: result }] },
+      { role: 'assistant', content: [{ type: 'thinking', thinking }, { type: 'tool_use', id: 'c2', name: 'Read', input: { file_path: '/a' } }] }
+    ],
+    calls: [{ mi: 1 }, { mi: 4 }]
+  }
+  const built = H.buildMessages(parsed, { i: 1, j: 0 }, { ...H.parseArgs([]), ...caps })
+  assert.equal(built.windowed, false, 'the prefix fits the budget whole')
+  return {
+    result: built.messages[2].content[0].content,
+    thinking: built.messages[3].content[0].thinking,
+    counters: built.counters,
+    body: JSON.stringify({ model: 'qwen3.8-max', max_tokens: 256, messages: built.messages, tools: [], stream: false })
+  }
+}
+
+test('Qwen2API-r0b: the caps count code points — a sign over the code unit of --result-cap and of --think-cap goes to the model whole', () => {
+  for (const [what, sign] of CAP_SIGNS) {
+    const result = `${'z'.repeat(1199)}${sign}tail`
+    const thinking = `${'z'.repeat(399)}${sign}tail`
+    // The sign's first code unit is the last one each cap keeps by code units: there the cut ended inside the sign.
+    assert.ok(LONE_HALF.test(result.slice(0, 1200)) && LONE_HALF.test(thinking.slice(0, 400)), `${what}: the sign stands over the code unit of the caps`)
+    const sent = replayed(result, thinking)
+    assert.equal(sent.result, `${'z'.repeat(1199)}${sign}…`, `${what}: the tool result in the request`)
+    assert.equal(sent.thinking, `${'z'.repeat(399)}${sign}…`, `${what}: the thinking in the request`)
+    assert.deepEqual(sent.counters, { truncatedResults: 1, truncatedThinking: 1, droppedThinking: 0 })
+    // The request itself: the sign as it is, and no half of one as an escape.
+    assert.equal([...sent.body.matchAll(new RegExp(sign, 'g'))].length, 2, `${what}: both signs are in the body as they are\n${sent.body}`)
+    assert.ok(!ESCAPED_HALF.test(sent.body), `${what}: a half of a sign is in the request as an escape\n${sent.body}`)
+  }
+})
+
+test('Qwen2API-r0b: the control of the BMP — the caps keep what they kept, and 0 is still no cap', () => {
+  // The same assertions with no sign above U+FFFF: a text of as many signs as the cap is kept whole;
+  // one sign more, the cap's number of signs and an ellipsis. Green on main dbaf4a7 as well.
+  for (const sign of ['z', '聊']) {
+    const atCap = replayed(sign.repeat(1200), sign.repeat(400))
+    assert.equal(atCap.result, sign.repeat(1200), `${JSON.stringify(sign)}: the result at the cap`)
+    assert.equal(atCap.thinking, sign.repeat(400), `${JSON.stringify(sign)}: the thinking at the cap`)
+    assert.deepEqual(atCap.counters, NO_TRUNCATION)
+    const overCap = replayed(`${sign.repeat(1200)}tail`, `${sign.repeat(400)}tail`)
+    assert.equal(overCap.result, `${sign.repeat(1200)}…`, `${JSON.stringify(sign)}: the result one sign over the cap`)
+    assert.equal(overCap.thinking, `${sign.repeat(400)}…`, `${JSON.stringify(sign)}: the thinking one sign over the cap`)
+    assert.deepEqual(overCap.counters, { truncatedResults: 1, truncatedThinking: 1, droppedThinking: 0 })
+  }
+  const uncapped = replayed('z'.repeat(5000), 'z'.repeat(5000), { resultCap: 0, thinkCap: 0 })
+  assert.equal(uncapped.result, 'z'.repeat(5000), 'a cap of 0 does not cut a result')
+  assert.equal(uncapped.thinking, 'z'.repeat(5000), 'a cap of 0 does not cut a thinking block')
+  assert.deepEqual(uncapped.counters, NO_TRUNCATION)
+})
+
+test('Qwen2API-r0b: a text with more code units than its cap and no more code points is not cut — no ellipsis, not counted as truncated; one sign over, the cap in signs', () => {
+  // 1400 and 500 code units: by code units both were cut, to 600 and 200 signs.
+  for (const [what, sign] of CAP_SIGNS) {
+    const within = replayed(sign.repeat(700), sign.repeat(250))
+    assert.equal(within.result, sign.repeat(700), `${what}: the result of 700 signs, within the cap of 1200`)
+    assert.equal(within.thinking, sign.repeat(250), `${what}: the thinking of 250 signs, within the cap of 400`)
+    assert.deepEqual(within.counters, NO_TRUNCATION)
+    const over = replayed(sign.repeat(1201), sign.repeat(401))
+    assert.equal(over.result, `${sign.repeat(1200)}…`, `${what}: 1201 signs — the first 1200 and an ellipsis`)
+    assert.equal(over.thinking, `${sign.repeat(400)}…`, `${what}: 401 signs — the first 400 and an ellipsis`)
+    assert.deepEqual(over.counters, { truncatedResults: 1, truncatedThinking: 1, droppedThinking: 0 })
+  }
+})
+
+test('Qwen2API-r0b: a cap is the first N code points and an ellipsis when the text has more than N code points, and nothing when it has not — every text of up to four kinds, every cap around them', () => {
+  // Four kinds of sign: of the ASCII, above U+FFFF, a loose half, and of two bytes of the BMP. What the
+  // cap keeps is what `Array.from` counts: the cap reads only the window that can hold what it keeps,
+  // and this holds the two equal over every text — the loose half counts as a sign, as it does there.
+  const KINDS = ['a', '\u{1F4DD}', '\uD83D', 'é']
+  const texts = []
+  for (let n = 1; n <= 5; n++) {
+    for (let m = 0; m < 4 ** n; m++) {
+      let text = ''
+      for (let k = 0; k < n; k++) text += KINDS[Math.floor(m / 4 ** k) % 4]
+      texts.push(text)
+    }
+  }
+  assert.equal(texts.length, 1364)
+  const byCodePoints = (text, cap) => (Array.from(text).length > cap ? `${Array.from(text).slice(0, cap).join('')}…` : text)
+  for (const text of texts) {
+    for (const cap of [1, 2, 3, 6, 7]) {
+      const sent = replayed(text, text, { resultCap: cap, thinkCap: cap })
+      const kept = byCodePoints(text, cap)
+      assert.equal(sent.result, kept, `the result ${JSON.stringify(text)} under the cap ${cap}`)
+      assert.equal(sent.thinking, kept, `the thinking ${JSON.stringify(text)} under the cap ${cap}`)
+      assert.equal(sent.counters.truncatedResults, kept === text ? 0 : 1, `the count of the truncated results ${JSON.stringify(text)} under the cap ${cap}`)
+      assert.equal(sent.counters.truncatedThinking, kept === text ? 0 : 1, `the count of the truncated thinking ${JSON.stringify(text)} under the cap ${cap}`)
+    }
+  }
+})
