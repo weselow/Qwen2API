@@ -10,7 +10,7 @@ const { createServer, shutdownHandler } = require('../signin-worker/server')
 const { createResidents } = require('../signin-worker/lib/resident-pages')
 const {
     pageCall, normalizeEgress, isChallengePage, isHtmlAnswer, readFrontEndVersion, PAGE_HEADERS, ABORT_REASON,
-    STREAM_CHANNEL, STREAM_ABORTS, pageTokenState, pageRefreshToken, answerNote, refusalMessage, shownMessage
+    STREAM_CHANNEL, STREAM_ABORTS, pageTokenState, pageRefreshToken, answerNote, refusalMessage, shownMessage, masked, quoted
 } = require('../signin-worker/lib/egress-fetch')
 const { pageGlobals } = require('./helpers/fake-xml-http-request')
 
@@ -2867,4 +2867,246 @@ test('Qwen2API-nch: a forced renewal that joins one already standing behind the 
   assert.equal(answer.body.token, 'token-renew-3')
   assert.ok(lines.some(line => / renew ok \(/.test(line)), lines.join('\n'))
   assert.equal(lines.some(line => / renew no reload /.test(line)), false, lines.join('\n'))
+})
+
+// Qwen2API-wuw (2026-12-03): what the worker cuts of a text for a line of the log is cut by code points — the class
+// Qwen2API-1g4 fixed in the tools that read these lines (tests/prod-host-tools.test.js), and in the line of the
+// application that says what the worker said (tests/signin-worker-client.test.js). A sign above U+FFFF — an emoji
+// is one — is two code units, and `slice` counts code units: cut at the boundary, half of it came out, and printed
+// as U+FFFD in the line itself, before any tool read it. Three places of this module cut such text, and each has
+// its test here, with a control that a text of the BMP comes out as it did when the cut was by code units:
+//
+//   - pageRefreshToken — it runs in the page as its source —: the message it hands back with a refused token
+//     refresh, 200 signs. The worker's line says the code of that refusal and no message
+//     (resident-pages.js#freshen): the message reaches no line of the log today — the place is cut for the class,
+//     as the ceilings of the tools were in Qwen2API-1g4 —, and it is the one cut that runs inside the page;
+//   - quoted: the value of one line of the log — a header's name (64), a code (80), a header's value (120), what
+//     lib/net-failures.js quotes of an error (160), a message (200), the start of a body (300) —;
+//   - masked: the start of a body that is looked through for credentials, 64 KiB — the cut comes before the
+//     masks, as it did.
+//
+// The cut is one line, the same wherever it is defined: in egress-fetch.js twice — once in the module and once in
+// pageRefreshToken, which reads nothing of the module —, and in src/utils/signin-worker-client.js. The tools have
+// it as `Array.from(text)`: there it reads a line of a log. Here masked() is given the whole body of an answer, up
+// to 8 MiB (egressMaxBytes), and Array.from over all of 8 MiB of two-byte signs took 0.9 s on Node 20 — against
+// 45 µs for the cut by code units. So the cut reads only what it can keep: the first `to` signs lie within
+// `2 * to` code units. For every text and every pair of indices it is what `Array.from(text).slice(from, to).join('')`
+// is — a test of its own below.
+
+const ROOT = path.join(__dirname, '..')
+const WORKER = 'signin-worker/lib/egress-fetch.js'
+const APP = 'src/utils/signin-worker-client.js'
+const read = file => fs.readFileSync(path.join(ROOT, file), 'utf8')
+// The cut, as every definition of it has it: one line.
+const CUT = "const cut = (text, from, to) => Array.from(from >= 0 && to >= 0 ? text.slice(0, 2 * to) : text).slice(from, to).join('')"
+// What the cut is by its letter: the code points of the text from `from` to `to`.
+const byPoints = (text, from, to) => Array.from(text).slice(from, to).join('')
+// What the places had until Qwen2API-wuw: the code units of the text. A text of the BMP must come out of every
+// place as it came out of this.
+const byUnits = (text, from, to) => text.slice(from, to)
+// Signs above U+FFFF: two of the logger's — U+1F310 and U+1F4DD, the emoji that stands in 30 % of the lines of
+// the app's log (measured in Qwen2API-1g4) —, and one of the plane 2.
+const SIGNS = [['the logger’s U+1F310', '\u{1F310}'], ['the logger’s U+1F4DD', '\u{1F4DD}'], ['a sign of the plane 2', '\u{20000}']]
+// A half of a sign on its own: what a cut by code units leaves where the sign stood.
+const LONE_HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+// `head` — of the BMP —, then the sign, then `tail`: the sign's first code unit is the one at head.length, so a
+// cut that ends at head.length + 1 by code units keeps half of the sign, and one by code points keeps it whole.
+const overTheUnit = (head, sign, tail = ' tail') => head + sign + tail
+
+// The cuts by code points: the file, and the call as it stands in it. A quote is `cut(` at the start of what is
+// quoted and `, 0, <its ceiling>)` where it ends, with the masks and the trim between — as they were.
+const CODE_POINT_CUTS = [
+  [WORKER, 'cut(String(said || payload.message), 0, 200)'],
+  [WORKER, "const quoted = (value, max) => cut(String(value ?? '')"], [WORKER, '.trim(), 0, max)'],
+  [WORKER, "const masked = text => cut(String(text ?? ''), 0, MASKED_BODY_CHARS)"],
+  [APP, 'const said = cut(message.split(/\\r?\\n/, 1)[0]'], [APP, '.trim(), 0, WORKER_SAID_CHARS)']
+]
+// Every slice of a string that stays by code units in the two files, by what it is given. In egress-fetch.js:
+// in pageCall — it runs in the page — a line of the answer's headers at its colon, and what of the body arrived
+// since the last look, in code units, against the number of code units delivered before (a count of bytes for
+// the call's cap, nothing printed); the start of a body that is looked at for the markers of a challenge page —
+// a test, nothing printed; an array of headers. In the cut itself, twice: its window, always wider than what it
+// keeps, and the array of the code points. In signin-worker-client.js: the lines of the worker's answer at
+// their newlines. A new slice fails here until it is one of these — or goes through the cut.
+const UNIT_SLICES = {
+  [WORKER]: ['0, at', 'at + 1', 'delivered', '0, 2 * to', 'from, to', '0, CHALLENGE_HEAD_BYTES', '0, 2 * to', 'from, to', '0, QUOTED_HEADERS'],
+  [APP]: ['0, 2 * to', 'from, to', '0, newline', 'newline + 1']
+}
+
+test('Qwen2API-wuw: the cut is the same line wherever it is defined — in egress-fetch.js twice, in the module and in the function that runs in the page, and once in signin-worker-client.js —, every cut of a text for a line of the log goes through it, and a slice of a string stays by code units only where the table of them says what it is given', () => {
+  // In egress-fetch.js: once inside pageRefreshToken — it reaches the page as its source, and can read nothing
+  // of the module —, and once outside it. A definition is the line, with the indentation of its place.
+  const lines = read(WORKER).split('\n')
+  const start = lines.findIndex(line => line.startsWith('function pageRefreshToken('))
+  const end = lines.findIndex((line, at) => at > start && line === '}')
+  assert.ok(start > 0 && end > start, 'pageRefreshToken stands in egress-fetch.js, and its end is found')
+  const defined = line => line.trimStart() === CUT
+  const cuts = (from, to) => lines.slice(from, to).filter(defined).length
+  assert.equal(cuts(start + 1, end), 1, 'pageRefreshToken carries the cut, by the line the module has')
+  assert.equal(cuts(0, start) + cuts(end, lines.length), 1, 'the module carries the cut once')
+  for (const [file, said] of Object.entries(UNIT_SLICES)) {
+    const code = read(file).split('\n').filter(line => !line.startsWith('//')).join('\n')
+    if (file === APP) assert.equal(code.split('\n').filter(defined).length, 1, `${file}: the cut is defined once, by the line the worker has`)
+    for (const [of, call] of CODE_POINT_CUTS) {
+      if (of === file) assert.equal(code.split(call).length - 1, 1, `${file}: ${call} stands once`)
+    }
+    // Every slice of the file outside its comments, by what it is given.
+    const slices = [...code.matchAll(/\.slice\(([^()]*(?:\([^()]*\))?[^()]*)\)/g)].map(match => match[1])
+    assert.deepEqual(slices.sort(), [...said].sort(), `${file}: the slices by code units are those of the table, and no other`)
+  }
+})
+
+// A small deterministic generator: the same rolls on every run.
+const chance = seed => {
+  let state = seed >>> 0
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return state / 4294967296
+  }
+}
+
+test('Qwen2API-wuw: the cut is the code points of the text — what Array.from(text).slice(from, to).join("") is — whatever the text holds and whatever the indices are: signs of one and of two code units, lone halves, a text that is empty, short, all signs or far longer than the cut, and indices from before its start, past its end and counted from its end', () => {
+  // The cut as egress-fetch.js has it in the module: its line, read off the file and run. The two other
+  // definitions — in pageRefreshToken and in signin-worker-client.js — are the same line: the test above
+  // holds them to it.
+  const line = read(WORKER).split('\n').find(text => text === CUT)
+  assert.equal(line, CUT, 'the cut as egress-fetch.js has it, by the line of the table')
+  const cut = vm.runInNewContext(`(${line.slice('const cut = '.length)})`)
+  const texts = ['', 'a', '\u{1F310}', '中', '\uD800', '\uDC00']
+  // Every text of one to four signs over three kinds: of the BMP, above U+FFFF, and a lone half.
+  const kinds = ['a', '\u{1F310}', '\uD800']
+  for (let n = 1; n <= 4; n++) {
+    for (let mask = 0; mask < 3 ** n; mask++) {
+      let text = '', rest = mask
+      for (let i = 0; i < n; i++) {
+        text += kinds[rest % 3]
+        rest = (rest / 3) | 0
+      }
+      texts.push(text)
+    }
+  }
+  // And longer ones, mixed at random: up to forty signs, half of them above U+FFFF or lone.
+  const roll = chance(20261203)
+  const alphabet = ['a', '中', '\u{1F310}', '\u{20000}', '\uD800', '\uDC00']
+  for (let i = 0; i < 200; i++) {
+    let text = ''
+    for (let n = 1 + Math.floor(roll() * 40); n > 0; n--) text += alphabet[Math.floor(roll() * alphabet.length)]
+    texts.push(text)
+  }
+  let compared = 0
+  for (const text of texts) {
+    const length = text.length
+    const edge = [...new Set([-length - 3, -length, -length + 1, -2, -1, 0, 1, 2, length - 1, length, length + 1, length + 3])]
+    const pairs = edge.flatMap(from => edge.map(to => [from, to]))
+    if (length <= 8) {
+      // The short ones, every pair.
+      pairs.length = 0
+      for (let from = -length - 3; from <= length + 3; from++) for (let to = -length - 3; to <= length + 3; to++) pairs.push([from, to])
+    } else {
+      for (let i = 0; i < 100; i++) pairs.push([Math.floor(roll() * (2 * length + 7)) - length - 3, Math.floor(roll() * (2 * length + 7)) - length - 3])
+    }
+    for (const [from, to] of pairs) {
+      const out = cut(text, from, to)
+      assert.equal(out, byPoints(text, from, to), `${JSON.stringify(text)}, from ${from} to ${to}`)
+      compared++
+    }
+  }
+  // Where the window is all there is to read: a text far longer than the cut, of signs of two code units.
+  const all = '\u{1F310}'.repeat(70000)
+  assert.equal(cut(all, 0, 65536), '\u{1F310}'.repeat(65536), 'the first 65536 signs, not the 32768 of as many code units')
+  assert.equal(cut(all, 65535, 65536), '\u{1F310}')
+  assert.equal(cut('x'.repeat(70000), 0, 65536), 'x'.repeat(65536))
+  assert.equal(cut(all, -2), '\u{1F310}\u{1F310}', 'from the end: the whole text is read, as the indices need')
+  // The control: a text of the BMP is cut as the code units cut it.
+  for (const text of ['abc', '中文测试', 'x'.repeat(300)]) {
+    for (const [from, to] of [[0, 2], [1], [0, 500], [-2], [3, 3], [-1, 1]]) assert.equal(cut(text, from, to), byUnits(text, from, to), JSON.stringify(text))
+  }
+  assert.ok(compared > 60000, `${compared} texts and pairs compared`)
+})
+
+test('Qwen2API-wuw: what the page says of a refused token refresh — the first 200 signs of what qwen.ai said — keeps a sign over the code unit 200 whole, where the cut by code units kept half of it; a text of the BMP comes out as it did', async () => {
+  // Run by source, in a bare sandbox (inPageAsk above): had pageRefreshToken read the cut of the module, the
+  // sandbox would throw. The message where the page reads it: `details` of the answer's data, or `message` of
+  // the answer.
+  const said = async answer => {
+    const script = { storage: {}, fetch: () => jsonResponse(answer) }
+    const result = await inPageAsk(pageRefreshToken, script, { url: REFRESH, timeoutMs: 4000, sourceId: 'signin-worker' })
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'refused')
+    return result.message
+  }
+  for (const [what, sign] of SIGNS) {
+    const text = overTheUnit('x'.repeat(199), sign)
+    assert.ok(LONE_HALF.test(text.slice(0, 200)), `${what}: the sign stands over the code unit of the cut`)
+    assert.equal(await said({ success: false, code: 'Bad_Request', data: { details: text } }), 'x'.repeat(199) + sign, `${what}, by details`)
+    assert.equal(await said({ success: false, message: text }), 'x'.repeat(199) + sign, `${what}, by message`)
+    // All signs: two hundred of them, not a hundred.
+    assert.equal(await said({ success: false, message: sign.repeat(250) }), sign.repeat(200), `${what}, a message of signs only`)
+  }
+  // The control: a text of the BMP is cut as the code units cut it — two hundred signs, and no other number.
+  for (const [text, expected] of [['x'.repeat(250), 'x'.repeat(200)], ['中文测试'.repeat(100), '中文测试'.repeat(50)], ['short', 'short'], ['  padded  ', '  padded  ']]) {
+    assert.equal(await said({ success: false, data: { details: text } }), expected, JSON.stringify(text))
+  }
+})
+
+test('Qwen2API-wuw: quoted — the value on one line of the log of the worker — keeps a sign over the code unit of its ceiling whole, at every ceiling it is given, on the line itself too; a text of the BMP comes out as it did', () => {
+  // The ceilings the worker gives it: a header's name (64), a code (80), a header's value (120), what
+  // net-failures.js quotes of an error (160), a message (200), the start of a body (300).
+  const ceilings = [64, 80, 120, 160, 200, 300]
+  for (const [what, sign] of SIGNS) {
+    for (const max of ceilings) {
+      const text = overTheUnit('x'.repeat(max - 1), sign)
+      assert.ok(LONE_HALF.test(text.slice(0, max)), `${what}, ${max}: the sign stands over the code unit of the cut`)
+      assert.equal(quoted(text, max), 'x'.repeat(max - 1) + sign, `${what}, ${max}`)
+      assert.equal(LONE_HALF.test(quoted(text, max)), false, `${what}, ${max}: no half of a sign`)
+      assert.equal(quoted(sign.repeat(max + 1), max), sign.repeat(max), `${what}, ${max}: a text of signs only`)
+    }
+    // Through the line the worker writes of a whole answer (answerNote): an answer that is no 2xx — its
+    // headers and the start of its body —, a refusal in the body of a 2xx — its code and its message.
+    const value = 'y'.repeat(119), start = 'z'.repeat(299), message = 'm'.repeat(199), code = 'c'.repeat(79)
+    const note = answerNote({ status: 403, headers: { 'x-reason': overTheUnit(value, sign) }, body: overTheUnit(start, sign) })
+    assert.equal(note, ` — headers: x-reason=${value}${sign}; body: ${start}${sign}`, `${what}: the value of a header, 120, and the start of the body, 300`)
+    const refused = answer => JSON.stringify({ success: false, ...answer })
+    assert.equal(answerNote({ status: 200, headers: {}, body: refused({ code: 'unauthorized', message: overTheUnit(message, sign) }) }),
+      ` — code unauthorized (message: ${message}${sign})`, `${what}: the message of a refusal, 200`)
+    assert.equal(answerNote({ status: 200, headers: {}, body: refused({ code: overTheUnit(code, sign) }) }),
+      ` — code ${code}${sign}`, `${what}: the code of a refusal, 80`)
+  }
+  // The control: a text of the BMP is quoted as the code units quote it, and a line reads as it read.
+  for (const max of ceilings) {
+    const text = '中文测试ab'.repeat(100)
+    assert.equal(quoted(text, max), byUnits(text, 0, max), `${max}`)
+  }
+  assert.equal(answerNote({ status: 401, headers: {}, body: '{"success":false,"code":"unauthorized","message":"x"}' }),
+    ' — code unauthorized; headers: none; body: {"success":false,"code":"unauthorized","message":"x"}')
+  assert.equal(answerNote({ status: 500, headers: {}, body: 'x'.repeat(1000) }), ` — headers: none; body: ${'x'.repeat(300)}`)
+  assert.equal(answerNote({ status: 200, headers: {}, body: JSON.stringify({ success: false, message: 'x'.repeat(1000) }) }),
+    ` — refused, no code (message: ${'x'.repeat(200)})`)
+})
+
+test('Qwen2API-wuw: masked — the start of a body that is looked through for credentials, 64 KiB — keeps a sign over the code unit of its ceiling whole, and the cut still comes before the masks; a text of the BMP comes out as it did', () => {
+  // MASKED_BODY_CHARS (egress-fetch.js).
+  const CAP = 64 * 1024
+  for (const [what, sign] of SIGNS) {
+    const text = overTheUnit('x'.repeat(CAP - 1), sign)
+    assert.ok(LONE_HALF.test(text.slice(0, CAP)), `${what}: the sign stands over the code unit of the cut`)
+    const out = masked(text)
+    assert.equal(out, 'x'.repeat(CAP - 1) + sign, `${what}`)
+    assert.equal(LONE_HALF.test(out), false, `${what}: no half of a sign`)
+    // All signs: 64 Ki of them — not the 32 Ki of as many code units.
+    assert.equal(masked(sign.repeat(CAP + 10)), sign.repeat(CAP), `${what}: a body of signs only`)
+  }
+  // The control: a text of the BMP is cut as the code units cut it — 64 KiB of signs, and no other number.
+  assert.equal(masked('x'.repeat(CAP + 5000)), 'x'.repeat(CAP))
+  assert.equal(masked('中文测试'.repeat(CAP / 4 + 1000)), '中文测试'.repeat(CAP / 4))
+  // The cut comes before the masks, as it did: what the masks see is the start of the body. A credential inside
+  // that start is masked where it stands — a pair of a form, behind a space, its value ending at the next one —;
+  // one whose value the start cuts is masked as far as the start goes; one whose value lies beyond the start is
+  // not seen, and its name stays — as it was. Had the masks come first, the second would end in the mask's own
+  // word cut short.
+  const body = 'y '.repeat(500) + 'token=abc123 ' + 'z'.repeat(CAP)
+  assert.equal(masked(body), 'y '.repeat(500) + 'token=<credential> ' + 'z'.repeat(CAP - 1013), 'a credential inside the start')
+  assert.equal(masked(body), masked(byUnits(body, 0, CAP)), 'the start of the body is all the masks are given')
+  assert.equal(masked('y '.repeat((CAP - 10) / 2) + 'token=abc123'), 'y '.repeat((CAP - 10) / 2) + 'token=<credential>', 'a credential whose value the start cuts')
+  assert.equal(masked('y '.repeat((CAP - 6) / 2) + 'token=abc123'), 'y '.repeat((CAP - 6) / 2) + 'token=', 'a credential whose value lies beyond the start')
 })
