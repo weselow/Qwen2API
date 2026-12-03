@@ -620,13 +620,13 @@ const CODE_POINT_CUTS = [
 // command line and the cut's own array; a timestamp, a time and an hour; the head of a line up to a match in
 // ctx.js; in hour-stats.js what follows a timestamp for a test of it, what stands from a marker to the end, the
 // hour of a request and the arrays of its tallies; in window-look.js the arrays of its heads, of its rows and
-// of its window, its totals line and a slice it never prints. A new slice fails here until it is one of these —
-// or goes through the cut.
+// of its window, and its totals line — the slice of the whole-retry lines, which show() never printed, is
+// out since Qwen2API-r0b. A new slice fails here until it is one of these — or goes through the cut.
 const UNIT_SLICES = {
     'ctx.js': ['2', 'from, to', '0, m.index'],
     'count.js': ['2', 'from, to', '0, 24', '0, 10', '11, 19'],
     'hour-stats.js': ['2', 'from, to', '0, 24', '0, 10', '11, 19', "x.l.indexOf('token-refresh failed')", '25', '25', '25', '0, 12', '11, 15', '21', '21', '0, 14'],
-    'window-look.js': ['2', 'from, to', '0, 2', '0, top || 40', '-tail', '0, 900', '-40', '0, 60']
+    'window-look.js': ['2', 'from, to', '0, 2', '0, top || 40', '-tail', '0, 900', '-40']
 }
 
 test('the JS tools of the directory cut by code points: the cut is defined once in each of the four, the same line, every cut of a line of text goes through it, and a slice of a string stays by code units only where the table of them says what it is given', () => {

@@ -55,7 +55,8 @@ const {
   // puede citar marcadores, incluido el delimitador que lo envuelve.
   neutraliseUntrustedBody,
   defuseThinkingMarkers,
-  trimLoneSurrogates
+  // El tope de razonamiento de abajo recorta por puntos de codigo, desde el final del texto.
+  truncateTailChars
 } = require('../utils/agent-turn.js');
 const { ensureAgentCurrentEnvelope } = require('../middlewares/chat-middleware.js');
 const { mapIncomingModel } = require('../utils/model-map.js');
@@ -289,6 +290,8 @@ const REDACTED_THINKING_NOTE = '(redacted thinking omitted)';
 // 19.502 caracteres. Con 1.200 se recorta el 4,8% de los bloques y se conserva entero
 // el resto. Es un tope de forma, no de presupuesto: el coste agregado lo acota
 // THINKING_BUDGET_* de abajo, porque 1.200 por mensaje x 120 turnos son 144 KB.
+// Desde Qwen2API-r0b cuenta puntos de codigo, no unidades UTF-16: un signo por encima de
+// U+FFFF es un signo.
 const THINKING_CHARS_PER_MESSAGE = 1200;
 // Presupuesto de razonamiento POR PETICION. El tope por mensaje NO acota el agregado, y
 // el cuerpo entero tiene que caber en AGENT_CONTEXT_FILE_THRESHOLD_BYTES (92160 por
@@ -324,11 +327,10 @@ const renderThinkingParts = (parts) => {
   // Se recorta por la CABECERA, no por la cola: la decision que produjo la llamada
   // esta al final del razonamiento. Quedarse con el principio conserva el planteo
   // y tira exactamente el porque, que es lo unico que veniamos a rescatar.
-  // `trimLoneSurrogates` porque `slice` corta por unidades UTF-16 y parte emojis por
-  // la mitad: la mitad suelta sobrevive al JSON y revienta arriba, no aqui.
-  const capped = joined.length <= THINKING_CHARS_PER_MESSAGE
-    ? joined
-    : `…${trimLoneSurrogates(joined.slice(joined.length - (THINKING_CHARS_PER_MESSAGE - 1)))}`;
+  // Por puntos de codigo (truncateTailChars, Qwen2API-r0b): `slice` cuenta unidades UTF-16,
+  // y hasta aqui el tope tiraba del borde la mitad suelta — un emoji en el borde del recorte
+  // se perdia entero. Una mitad suelta que el texto mismo traiga se sigue tirando.
+  const capped = truncateTailChars(joined, THINKING_CHARS_PER_MESSAGE);
   // Recortar primero y neutralizar despues: asi la neutralizacion tiene la ultima
   // palabra (un corte a mitad de marcador deja un fragmento inerte, no un marcador).
   // `neutraliseUntrustedBody` y no la regla general: el cuerpo del razonamiento tambien

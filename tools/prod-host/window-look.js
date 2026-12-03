@@ -7,7 +7,9 @@
 // fetch-logs.sh keeps. Reads only.
 // Since Qwen2API-1g4 (2026-12-03): the cuts of a line of text — the shapes, the lines show() prints,
 // the request line after a cancelled stream — are by code points: an emoji is one sign, not two code
-// units, as `slice` counts. What is cut, and how many signs are kept, is as it was.
+// units, as `slice` counts. What is cut, and how many signs are kept, is as it was. Since
+// Qwen2API-r0b the slice of the whole-retry lines, which show() never printed, is out; what the tool
+// prints is as it was.
 //
 // node window-look.js <dir with worker.masked.log and app.masked.log> <out file> — read-only.
 // What the logs of one window say — by hours: the calls, the heads and ends of streams, the token
@@ -121,8 +123,9 @@ show('WORKER egress-stream lines that are neither 200-head, end nor cancelled', 
 show('WORKER request POST /egress answers that are not 200', worker.filter(l => /request POST \/egress -> (?!200)/.test(l)), 10, 240);
 
 // --- the app: the lines of the batches and the rest
-// The slice here is never printed: the tail is 0, and show() returns before its rows.
-show('APP whole retries by reason (shapes)', app.filter(l => /整体重试(成功|不需要)? \(原因:/.test(l)).map(l => l.slice(0, 60)), 0, 60);
+// The count and the times of these lines alone: the tail is 0, and show() returns before its rows,
+// so the rows are not cut. (Until Qwen2API-r0b they were cut to 60 by code units here, and never printed.)
+show('APP whole retries by reason (shapes)', app.filter(l => /整体重试(成功|不需要)? \(原因:/.test(l)), 0, 60);
 const reasons = {};
 for (const l of app.filter(l => /整体重试(成功|不需要)? \(原因:/.test(l))) { const m = /整体重试(成功|不需要)? \(原因: ([a-z_]+)/.exec(l); const k = (m ? m[2] : '?') + (m && m[1] ? ' (' + m[1] + ')' : ''); reasons[k] = (reasons[k] || 0) + 1; }
 say('--- whole retries by reason: ' + JSON.stringify(reasons));

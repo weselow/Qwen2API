@@ -499,10 +499,13 @@ const RETAINED_THINKING_RE = /^\[THINKING\]\n[\s\S]*?\n\[END THINKING\](?:\n|$)/
 const stripRetainedThinking = (value) => defuseThinkingMarkers(String(value).replace(RETAINED_THINKING_RE, ''));
 
 /**
- * Un corte por unidades UTF-16 (`slice`) puede partir un par subrogado por la mitad.
- * `JSON.stringify` escapa la mitad huerfana sin quejarse, asi que no revienta aqui:
- * revienta arriba, como U+FFFD o como error de parseo segun quien lo lea. Se tira la
- * mitad suelta de cada punta. Solo acorta, asi que ningun tope se rompe.
+ * Se tira la mitad suelta de cada punta de un texto ya recortado.
+ *
+ * Desde Qwen2API-r0b el recorte cuenta puntos de codigo (truncateChars, truncateTailChars), y ya no
+ * es el corte el que parte una pareja: una mitad suelta en una punta solo puede venir del texto
+ * mismo, de un cliente que mande un subrogado sin pareja dentro de su JSON. `JSON.stringify` la
+ * escapa sin quejarse, asi que no revienta aqui: revienta arriba, como U+FFFD o como error de
+ * parseo segun quien lo lea. Solo acorta, asi que ningun tope se rompe.
  * @param {string} value - texto ya recortado
  * @returns {string} texto sin subrogados sueltos en los extremos
  */
@@ -584,8 +587,49 @@ const LEDGER_ARGS_CHARS = 200;
 /** Una linea, sin saltos: el ledger es una entrada por linea y el contenido no es confiable. */
 const collapseToOneLine = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 
-const truncateChars = (value, limit) =>
-  value.length <= limit ? value : `${trimLoneSurrogates(value.slice(0, limit - 1))}…`;
+// Un recorte por PUNTOS de codigo, con la ventana del corte (Qwen2API-r0b). Un signo por encima de
+// U+FFFF son dos unidades UTF-16, que es como cuenta `slice`: hasta aqui los topes de abajo — el
+// digest y los argumentos del ledger — y el de razonamiento de controllers/anthropic.js cortaban por
+// unidades y tiraban la mitad suelta (trimLoneSurrogates), y un signo en el borde del tope se perdia
+// ENTERO donde el tope deja `n - 1` puntos. El numero de cada tope es el mismo y cuenta lo mismo que
+// los de las herramientas (tools/prod-host, Qwen2API-1g4): signos.
+//
+// Se lee solo la ventana que puede contener lo que el tope mira, como el corte del worker
+// (signin-worker/lib/egress-fetch.js, Qwen2API-wuw): un resultado de herramienta puede ser grande, y
+// los primeros `n` puntos de un texto caben en sus `2 * n` primeras unidades UTF-16, los ultimos, en
+// sus `2 * n` ultimas. Con `n = tope + 1` la ventana responde a las dos preguntas a la vez. Un texto
+// de `tope` puntos o menos mide `2 * tope` unidades o menos: la ventana es el texto entero y no hay
+// recorte. Si pasa del tope, sus `tope + 1` primeros — o ultimos — puntos caben en la ventana, y el
+// recorte deja `tope - 1` y una elipsis. Una pareja que el borde lejano de la ventana corte en dos
+// queda fuera de lo que el tope conserva.
+const headPoints = (text, n) => Array.from(text.slice(0, 2 * n));
+const tailPoints = (text, n) => Array.from(text.slice(-2 * n));
+
+/**
+ * El texto, o sus primeros `limit - 1` puntos de codigo y una elipsis cuando pasa de `limit`.
+ * Por la cabeza: el digest de un resultado y los argumentos de una llamada se entienden por su
+ * principio. Solo acorta, asi que la neutralizacion que viene despues nunca alarga.
+ * @param {string} value - texto sin recortar
+ * @param {number} limit - el tope, en puntos de codigo
+ * @returns {string} texto de `limit` puntos o menos
+ */
+const truncateChars = (value, limit) => {
+  const points = headPoints(value, limit + 1);
+  return points.length <= limit ? value : `${trimLoneSurrogates(points.slice(0, limit - 1).join(''))}…`;
+};
+
+/**
+ * Lo mismo por la cola: el texto, o una elipsis y sus ultimos `limit - 1` puntos de codigo.
+ * El tope de razonamiento de controllers/anthropic.js corta asi: lo que explica una llamada esta al
+ * final del razonamiento.
+ * @param {string} value - texto sin recortar
+ * @param {number} limit - el tope, en puntos de codigo
+ * @returns {string} texto de `limit` puntos o menos
+ */
+const truncateTailChars = (value, limit) => {
+  const points = tailPoints(value, limit + 1);
+  return points.length <= limit ? value : `…${trimLoneSurrogates(points.slice(Math.max(0, points.length - limit + 1)).join(''))}`;
+};
 
 /**
  * El contenido de un mensaje de resultado, resumido para el digest del ledger.
@@ -1302,9 +1346,9 @@ module.exports = {
   // hash del prefijo de historial (utils/request.js) el bloque no cuenta.
   stripRetainedThinking,
   neutraliseUntrustedBody,
-  // Cortar por unidades UTF-16 parte pares subrogados. Exportado porque el tope de
-  // razonamiento de anthropic.js corta igual que el digest del ledger de aqui.
-  trimLoneSurrogates,
+  // El recorte por la cola, por puntos de codigo: el tope de razonamiento de anthropic.js corta
+  // igual que el digest del ledger de aqui, y desde el final del texto.
+  truncateTailChars,
   buildToolHistoryLedger,
   // El bloque no llega intacto al modelo: en una peticion externalizada lo reparte
   // buildBudgetedAgentPrompt (utils/request.js). Se exportan las DOS primeras lineas

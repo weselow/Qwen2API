@@ -121,3 +121,15 @@ test('window-look.js: the app\'s lines of the batches, and the shapes of the ERR
     assert.ok(warnOther.includes('mid_stream_quota'), 'a mid_stream line is a shape there too')
     assert.ok(!warnOther.includes('会话连续'), 'the known WARN is not in the other')
 })
+
+// Qwen2API-r0b (2026-12-03): the whole-retry lines are counted and timed — the header line of show() — and
+// their lines are not printed: the tail is 0, and show() returns before its rows. They were cut to 60 by code
+// units on the way, and never printed; the slice is out, and what the tool prints is as it was.
+test('window-look.js: the whole retries are counted and timed, and none of their lines is printed under the header (Qwen2API-r0b)', t => {
+  const out = look(t)
+  // Three lines of the fixture (09:06:00, 09:06:04, 09:07:00) carry a whole retry by reason.
+  assert.ok(
+    out.includes('--- APP whole retries by reason (shapes): 3 (first 09:06:00, last 09:07:00)\n--- whole retries by reason: '),
+    `the count and the times, and the next header right after them — no line of theirs between\n${out}`
+  )
+})
