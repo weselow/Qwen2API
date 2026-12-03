@@ -107,10 +107,14 @@ function createPageLoadQueue({ minIntervalMs = 10000, maxWaitMs = 120000, random
                 entry.wake = () => {
                     if (stopped) return reject(closed())
                     // The timer wakes the turn when the loop's clock says its time has come, and that
-                    // is not the wall clock: it counts in whole milliseconds, from wherever the loop's
-                    // iteration stood when the timer was armed. A turn so comes before `at` by the wall
-                    // clock (Qwen2API-1ja: 16 of 300 on a quiet machine, 75 of 1500 under load) — and
-                    // the turn after it is armed by the wall clock. What is left to its time is waited out.
+                    // is not the wall clock. That clock is the monotonic one read in whole milliseconds,
+                    // so a timer wakes both before and after the instant it was armed for: before, by as
+                    // much as the fraction its reading cut off — to 0.9 ms; after, by as long as the loop
+                    // takes to look again — to 1.9 ms under Linux, 16 ms under Windows, whose clock ticks
+                    // every 15.6 ms (Qwen2API-b02). The wall clock's whole milliseconds do not keep step
+                    // with that clock either. A turn so comes before `at` by the wall clock (Qwen2API-1ja:
+                    // 16 of 300 on a quiet machine, 75 of 1500 under load) or after it — and the turn after
+                    // it is armed by the wall clock. What is left to its time is waited out.
                     if (Date.now() < entry.at) return arm(entry, entry.at)
                     resolve()
                 }

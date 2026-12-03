@@ -830,11 +830,14 @@ test('Qwen2API-nch: a turn that began late — a loaded machine — is what the 
 })
 
 // A timer wakes a waiting turn when the loop's clock says its time has come, and that is not the wall
-// clock: it counts in whole milliseconds, from wherever the loop's iteration stood when the timer was
-// armed. So a turn came before its own time by the wall clock (Qwen2API-1ja: 16 of 300 on a quiet
-// machine, 75 of 1500 under one), and the turn after it — armed by the wall clock — a millisecond less
-// than its gap after it by the clock a caller dates with: two pages loaded 149 ms apart at an interval
-// of 150 (signin-worker-egress.test.js). Since Qwen2API-1ja the queue waits out what is left to a
+// clock: it is the monotonic one read in whole milliseconds, and a timer wakes both before and after
+// the instant it was armed for — before, by as much as the fraction that reading cut off (to 0.9 ms);
+// after, by as long as the loop takes to look again (to 1.9 ms under Linux, 16 ms under Windows;
+// Qwen2API-b02) — while the wall clock's whole milliseconds do not keep step with it. So a turn came
+// before its own time by the wall clock (Qwen2API-1ja: 16 of 300 on a quiet machine, 75 of 1500 under
+// one), and the turn after it — armed by the wall clock — a millisecond less than its gap after it by
+// the clock a caller dates with: two pages loaded 149 ms apart at an interval of 150
+// (signin-worker-egress.test.js). Since Qwen2API-1ja the queue waits out what is left to a
 // turn's time. Staged with both clocks in the test's hand — the timers are t.mock.timers', the wall
 // clock a number — and read exactly: nothing here depends on real time. The first form of this test
 // let the timer run on the real clock against a wall clock 150 ms behind it, and allowed the rest
