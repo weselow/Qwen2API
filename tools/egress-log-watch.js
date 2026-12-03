@@ -50,6 +50,13 @@
  * stood in the same minutes. And the steps of a password sign-in are counted
  * as the flow reaches them (`signinStep.`), with their times.
  *
+ * Since Qwen2API-xt4 (2026-12-03) the line of a token refresh that failed
+ * ends with what the page said of it, in a bracket of its own —
+ * `… — proxy A (message: …)`: qwen.ai's message of a refusal, the browser's
+ * word of a page error —, as the worker shows it, masked. It goes into no
+ * name of a counter, and is no part of the road: a browser's word inside it
+ * does not make the line a failure on the road.
+ *
  * Since Qwen2API-jk9 (2026-11-27) the two lines of a whole answer asked for
  * once more are counted the same way: one request whose first attempt died
  * before a byte reached its client is made again — without a stream always,
@@ -381,6 +388,8 @@ function bodyRefusal(said) {
     // The bracket of the message, at the end of the note; a code that ends in a bracket of its own is not one.
     const parts = /^(.*?)\s*\(message: .*\)$/.exec(said)
     const note = parts ? parts[1] : said
+    // A code is a token of qwen.ai's — unauthorized, FAIL_SYS_USER_VALIDATE: ASCII in every one seen.
+    // The cap stays by code units (Qwen2API-1g4).
     if (note.startsWith('code ')) return { code: note.slice(5).trim().slice(0, 80) }
     return note === 'refused, no code' ? { code: NO_CODE } : null
 }
@@ -529,7 +538,7 @@ const saidNet = road => Boolean(road) && ROAD_NET_AT.test(road)
  * letter, `direct` and `?` being names of their own —, the browser's word of it under `transport.net.`, by its
  * code, and the line itself under `transport.line.`, by where it was said. Only of a failure on the road: a line
  * that names a proxy and is none (a refused sign-in, a script of the page) counts for nothing here.
- * @param {string} road - What the line says after its last dash
+ * @param {string} road - What the line says after its last dash, the message of a token refresh's failure left out (Qwen2API-xt4)
  * @param {string} where - `request`, `stream`, `page`, `tokenRefresh` or `silentRenew`
  * @param {boolean} isRoad - Whether the line is a failure on the road
  */
@@ -632,9 +641,13 @@ function readWorkerLine(report, event, detail, at) {
                 if (found[1]) bump(report, `tokenRefresh.ok.proxy.${found[1]}`)
             } else if ((found = /^failed \((.+?), \d+ ms(?:, after a wait of \d+ ms)?\)(?: — (.+))?$/.exec(detail))) {
                 bump(report, `tokenRefresh.failed.${/^(refused|network_error|timeout|aborted|page_error)/.exec(found[1])?.[1] || 'no answer'}`)
+                // Since Qwen2API-xt4 the line ends with what the page said of the failure, in a bracket of its own — " (message: …)" —:
+                // no part of the road, whatever it quotes (a browser's word inside it does not make the line a failure on the road).
+                const bracket = found[2] && /^(.*?)\s*\(message: .*\)$/.exec(found[2])
+                const road = bracket ? bracket[1] : found[2]
                 // On the road when the page reported a network error, or the browser's word is on the line; a refusal
                 // of qwen.ai's is not, nor is a timeout by itself.
-                readTransport(report, found[2], 'tokenRefresh', found[1].startsWith('network_error') || saidNet(found[2]))
+                readTransport(report, road, 'tokenRefresh', found[1].startsWith('network_error') || saidNet(road))
             } else bump(report, 'unparsed.worker')
             return
         }
@@ -1030,8 +1043,10 @@ function readAppLine(report, level, message, at) {
         report.switchNowhere = message === '所有账户令牌都不可用'
     } else if (level === 'ERROR' || level === 'WARN') {
         bump(report, `app.unclassified.${level}`)
-        // What the message is, without the account in it: a log owes nobody those.
-        const shape = message.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<account>').slice(0, 160)
+        // What the message is, without the account in it: a log owes nobody those. The cut is by code
+        // points (Qwen2API-1g4): the first 160 signs, an emoji one of them — `slice` counts code units
+        // and cuts a sign above U+FFFF in half, which the list of the unknown shows as U+FFFD.
+        const shape = Array.from(message.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<account>')).slice(0, 160).join('')
         report.unknown.set(shape, (report.unknown.get(shape) || 0) + 1)
     }
 }

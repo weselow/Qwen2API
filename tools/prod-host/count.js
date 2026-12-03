@@ -6,6 +6,9 @@
 // Changed in the repository after a reading review (Qwen2API-skb): without a directory it says its
 // usage; where the raw file of a side is not in the directory, its masked copy is read — what
 // fetch-logs.sh keeps.
+// Since Qwen2API-1g4 (2026-12-03): the one cut of a line of text is by code points — an emoji is one
+// sign, not two code units, as `slice` counts; the cuts of the timestamp are ASCII by construction
+// and stay as they were.
 
 // node count.js <log dir> [since ISO] [until ISO]
 // Числа волны 6 по сохранённым логам (worker.log, app.log): 5ne, p4m, 2ba, tzt, 90z. Адреса в печать не попадают.
@@ -17,6 +20,7 @@ const since = SINCE ? Date.parse(SINCE) : -Infinity;
 const until = UNTIL ? Date.parse(UNTIL) : Infinity;
 const p2 = n => String(n).padStart(2, '0');
 const hms = d => p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds());
+// The cuts of a timestamp — ASCII by construction, in every line of both logs — stay by code units.
 const tOfWorker = l => (/^\d{4}-\d\d-\d\dT/.test(l) ? Date.parse(l.slice(0, 24)) : NaN);
 const tOfApp = l => (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /.test(l) ? Date.parse(l.slice(0, 10) + 'T' + l.slice(11, 19) + 'Z') : NaN);
 // The raw file of a side, or — where fetch-logs.sh removed it — the masked copy it keeps.
@@ -27,6 +31,9 @@ const A = load('app.log', tOfApp);
 const count = (arr, re) => arr.filter(x => re.test(x.l)).length;
 const times = arr => arr.map(x => hms(new Date(x.t))).join(' ');
 const mask = s => s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<account>').replace(/eyJ[A-Za-z0-9_.-]+/g, '<jwt>');
+// A cut of a text by code points, as `slice` reads it — the definition ctx.js, hour-stats.js and
+// window-look.js carry too (Qwen2API-1g4): a sign above U+FFFF is one sign, not two code units.
+const cut = (text, from, to) => Array.from(text).slice(from, to).join('');
 const tally = (arr, keyOf) => { const c = new Map(); for (const x of arr) { const k = keyOf(x); c.set(k, (c.get(k) || 0) + 1); } return JSON.stringify([...c.entries()].sort((a, b) => b[1] - a[1])); };
 const at = x => hms(new Date(x.t));
 console.log('window: ' + (SINCE || 'start of the logs') + ' .. ' + (UNTIL || 'end of the logs') + ' | worker lines ' + W.length + ' | app lines ' + A.length);
@@ -57,7 +64,7 @@ console.log('egress-stream lines by ending: ' + tally(W.filter(x => /egress-stre
 
 console.log('\n== 90z — the token timer of the app');
 console.log('开始自动刷新令牌: ' + count(A, /开始自动刷新令牌/) + ' | 没有需要刷新的令牌: ' + count(A, /没有需要刷新的令牌/) + ' | 发现 N 个令牌需要刷新: ' + count(A, /发现 \d+ 个令牌需要刷新/) + ' | 令牌刷新并保存成功: ' + count(A, /令牌刷新并保存成功/));
-for (const x of A.filter(x => /发现 \d+ 个令牌需要刷新/.test(x.l))) console.log('  ' + at(x) + ' ' + mask(x.l).slice(20, 170));
+for (const x of A.filter(x => /发现 \d+ 个令牌需要刷新/.test(x.l))) console.log('  ' + at(x) + ' ' + cut(mask(x.l), 20, 170));
 console.log('worker renew ok (forced): ' + count(W, /renew ok \(forced\)/) + ' | renew ok (N sessions): ' + count(W, /renew ok \(\d+ sessions?\)/) + ' | renew no reload: ' + count(W, /renew no reload/));
 const plain = W.filter(x => /renew ok \(\d+ sessions?\)/.test(x.l));
 if (plain.length) console.log('  renew ok without (forced), times: ' + times(plain));

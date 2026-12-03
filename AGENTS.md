@@ -174,7 +174,8 @@ the blessed `tests/expected-counts.json` on its own
 (`test(gate): bless N tests / M suites (...)`).
 
 The manual cross-check — the same per-file sum the gate computes, run inside
-either gate image at the root of a tree with `node_modules`:
+the node24 gate image at the root of a tree with `node_modules` (not the
+node20 one — the next paragraph tells why):
 
 ```bash
 for f in tests/*.test.js; do node --test --test-isolation=none --test-force-exit "$f"; done | LC_ALL=C.UTF-8 grep -aE '^. tests [0-9]+$' | awk '{s+=$3}END{print s}'
@@ -182,12 +183,15 @@ for f in tests/*.test.js; do node --test --test-isolation=none --test-force-exit
 
 Keep the `-a` on that grep: it is load-bearing — `tool-prompt.test.js` emits
 bytes that make grep call the stream binary, and without `-a` its whole summary
-line (133 tests) is silently dropped from the sum.
+line (134 tests) is silently dropped from the sum. Keep the `LC_ALL=C.UTF-8` in
+front of that grep too: the gate images set no locale, and in the C locale `.`
+takes one byte, not the three of ℹ — the sum comes back empty.
 
 On Node 20 the gate script itself does not run (`--test-isolation` needs
-Node 22). The worker's own test files are run there one process per file by
-`tools/gate-image/run-worker-tests.js` — the list CI's `worker-node20` job
-runs — on both Node majors with one command:
+Node 22) — and the manual one-liner above does not either: `node: bad option:
+--test-isolation=none`, exit code 9. The worker's own test files are run there
+one process per file by `tools/gate-image/run-worker-tests.js` — the list CI's
+`worker-node20` job runs — on both Node majors with one command:
 
 ```bash
 for image in qwen2api-gate-node24 qwen2api-gate-node20; do

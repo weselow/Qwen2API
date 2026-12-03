@@ -47,6 +47,13 @@
  * while no other page tries its own, and each call goes out at once on the
  * token it has, to the app's recovery as before.
  *
+ * Since Qwen2API-xt4 (2026-12-03) the line of a refresh that failed says, at
+ * its end, what the page said of it — qwen.ai's message of a refusal, the
+ * browser's word of a page error —, shown as the message of a refused answer
+ * is (egress-fetch.js#shownText): the page hands it back through the window
+ * the masks look through, and the line quotes the first 200 characters of
+ * what they left.
+ *
  * Since Qwen2API-3ue.6 a WAF challenge page is recognised as what it is, at
  * once. The page's own request hooks keep an answer they take for a block away
  * from the call that asked for it (that is how a challenge hung /egress for
@@ -84,7 +91,7 @@ const fs = require('node:fs')
 const { WorkerError, proxySaid } = require('./worker-errors')
 const {
     pageCall, pageAbortStream, pageTokenState, pageRefreshToken, readFrontEndVersion, isChallengePage, isHtmlAnswer,
-    CODE_FOR_OUTCOME, ABORT_REASON, STREAM_CHANNEL, STREAM_ABORTS, CHALLENGE_HEAD_BYTES, quoted, masked, streamRefusal
+    CODE_FOR_OUTCOME, ABORT_REASON, STREAM_CHANNEL, STREAM_ABORTS, CHALLENGE_HEAD_BYTES, quoted, masked, shownText, streamRefusal
 } = require('./egress-fetch')
 const { watchFailures, firstLine, proxyHidden, FAILURE_GRACE_MS } = require('./net-failures')
 
@@ -533,15 +540,20 @@ function createResidents({
             log('token-refresh', `ok (${took} ms, ${Math.round(answer.msLeft / 60000)} min left${wait})${proxyNote(entry)}`)
             return
         }
-        // Said without what qwen.ai may have put in its message beyond its code: the message is for the app's log, when the app gets the refusal itself.
         // The code is qwen.ai's, as one line of at most 80 characters, with nothing in it that looks like a credential.
         const code = answer?.code ? `, code ${quoted(masked(String(answer.code)), 80).trim()}` : ''
         const why = !answer ? 'the page did not answer'
             : answer.reason === 'refused' ? `refused, status ${answer.status}${code}`
                 : String(answer.reason)
+        // Since Qwen2API-xt4 what the page said of the failure stands at the end of the line, in a bracket of its own —
+        // what qwen.ai said of a refusal, or the browser's word of a page error (egress-fetch.js#pageRefreshToken) —,
+        // shown as the message of a refused answer is (shownText): one line of at most 200 characters, with no address
+        // and no credential in it. The page hands the message back through the window the masks look through, never cut
+        // to the ceiling of the line: a credential cut before the masks ran would not be known for one.
+        const message = shownText(answer?.message)
         entry.tokenRetryAt = Date.now() + tokenRetryMs
         if (notThrough(answer)) refreshDownUntil.set(entry.proxy, Date.now() + tokenRefreshCircuitMs)
-        log('token-refresh', `failed (${why}, ${took} ms${wait}) — ${roadSaid(entry, net)}`)
+        log('token-refresh', `failed (${why}, ${took} ms${wait}) — ${roadSaid(entry, net)}${message ? ` (message: ${message})` : ''}`)
     }
 
     /**

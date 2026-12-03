@@ -368,105 +368,54 @@ DATA_SAVE_MODE=none
 
 ## 📁 项目结构
 
+这里是关键路径，不是完整的文件清单。本块收录什么、为什么：
+
+- 仓库顶层的全部条目，以点开头的隐藏条目除外（`.github/`、`.env.example` 等）；
+- 目录内部只到入口文件、子目录及其职责。单个文件不逐一列出：`src/utils/`、`tests/`、`tools/` 里各有几十个，变动频繁，README 里的清单来不及维护就已过时；
+- 只在构建或运行时出现的（`public/dist/`、`data/data.json`、`caches/`、`logs/`）不属于仓库，这里不列出。
+
+完整且始终最新的文件清单见 `git ls-files`。
+
 ```
 Qwen2API/
-├── README.md
-├── bun.lock                         # Bun依赖锁文件
-├── package.json
-│
-├── docker/                          # Docker配置目录
-│   ├── Dockerfile
-│   ├── docker-compose.yml
-│   └── docker-compose-redis.yml
-│
-├── caches/                          # 缓存文件目录
-├── data/                            # 数据文件目录
-│   ├── data.json
-│   └── data_template.json
-├── scripts/                         # 脚本目录
-│   └── fingerprint-injector.js      # 浏览器指纹注入脚本
-│
-├── src/                             # 后端源代码目录
-│   ├── server.js                    # 主服务器文件
-│   ├── config/
-│   │   └── index.js                 # 配置文件
-│   ├── controllers/                 # 控制器目录
-│   │   ├── chat.js                  # 聊天控制器
-│   │   ├── chat.image.video.js      # 图片/视频生成控制器
-│   │   ├── cli.chat.js              # CLI聊天控制器
-│   │   └── models.js                # 模型控制器
-│   ├── middlewares/                 # 中间件目录
-│   │   ├── authorization.js         # 授权中间件
-│   │   └── chat-middleware.js       # 聊天中间件
-│   ├── models/                      # 模型目录
-│   │   └── models-map.js            # 模型映射配置
-│   ├── routes/                      # 路由目录
-│   │   ├── accounts.js              # 账户路由
-│   │   ├── chat.js                  # 聊天路由
-│   │   ├── cli.chat.js              # CLI聊天路由
-│   │   ├── models.js                # 模型路由
-│   │   ├── settings.js              # 设置路由
-│   │   └── verify.js                # 验证路由
-│   └── utils/                       # 工具函数目录
-│       ├── account-rotator.js       # 账户轮询器
-│       ├── account.js               # 账户管理
-│       ├── chat-helpers.js          # 聊天辅助函数
-│       ├── cli.manager.js           # CLI管理器
-│       ├── cookie-generator.js      # Cookie生成器
-│       ├── data-persistence.js      # 数据持久化
-│       ├── fingerprint.js           # 浏览器指纹生成
-│       ├── img-caches.js            # 图片缓存
-│       ├── logger.js                # 日志工具
-│       ├── precise-tokenizer.js     # 精确分词器
-│       ├── proxy-helper.js          # 代理辅助函数
-│       ├── redis.js                 # Redis连接
-│       ├── request.js               # HTTP请求封装
-│       ├── setting.js               # 设置管理
-│       ├── ssxmod-manager.js        # ssxmod参数管理
-│       ├── token-manager.js         # Token管理器
-│       ├── tools.js                 # 工具调用处理
-│       └── upload.js                # 文件上传
-│
-└── public/                          # 前端项目目录
-    ├── dist/                        # 编译后的前端文件
-    │   ├── assets/                  # 静态资源
-    │   ├── favicon.svg
-    │   └── index.html
-    ├── src/                         # 前端源代码
-    │   ├── App.vue                  # 主应用组件
-    │   ├── main.js                  # 入口文件
-    │   ├── style.css                # 全局样式
-    │   ├── assets/                  # 静态资源
-    │   │   └── background.mp4
-    │   ├── components/              # 组件目录
-    │   │   ├── LangSwitcher.vue     # 语言切换组件
-    │   │   ├── StatsAccountCard.vue # 统计页账户卡片
-    │   │   ├── StatsBarChart.vue    # 统计页柱状图
-    │   │   ├── StatsTotals.vue      # 统计页汇总面板
-    │   │   └── SvgSparkline.vue     # SVG 迷你趋势图
-    │   ├── locales/                 # 界面语言文件
-    │   │   ├── en.json              # 英语
-    │   │   ├── ru.json              # 俄语
-    │   │   └── zh.json              # 中文
-    │   ├── routes/                  # 路由配置
-    │   │   └── index.js
-    │   ├── utils/                   # 工具函数目录
-    │   │   └── format.js            # 紧凑数字格式化（415575 → 415k）
-    │   └── views/                   # 页面组件
-    │       ├── auth.vue             # 认证页面
-    │       ├── dashboard.vue        # 仪表板页面
-    │       ├── settings.vue         # 设置页面
-    │       ├── statistics.vue       # 统计页面
-    │       ├── clients.vue          # 按密钥查看客户端（每个 API 密钥的客户端地址）
-    │       └── chat.vue             # ChatCompletion API 测试页面
-    ├── package.json                 # 前端依赖配置
-    ├── bun.lock                     # Bun依赖锁文件
-    ├── index.html                   # 前端入口HTML
-    ├── postcss.config.js            # PostCSS配置
-    ├── tailwind.config.js           # TailwindCSS配置
-    ├── vite.config.js               # Vite构建配置
-    └── public/                      # 公共静态资源
-        └── favicon.svg
+├── src/                             # 后端：基于 Express 的 API 服务——在 Bun 上运行，保持与 Node 兼容
+│   ├── server.js                    # 入口文件
+│   ├── config/                      # 配置：环境变量、API 密钥
+│   ├── routes/                      # API 的 HTTP 路由
+│   ├── controllers/                 # 请求处理：聊天、CLI 聊天、图片与视频、模型、Anthropic
+│   ├── middlewares/                 # 授权、聊天中间件、文件上传
+│   ├── models/                      # 模型名称映射
+│   └── utils/                       # 后端的其余逻辑：账号及其轮询、会话、agent 模式、到 upstream 的传输、日志
+├── public/                          # 面板——Web 界面（Vue 3、Vite、Tailwind CSS）；构建产物在 public/dist/
+│   ├── src/                         # 面板源代码
+│   │   ├── main.js                  # 面板入口文件
+│   │   ├── views/                   # 面板页面，每个页面一个 .vue 文件
+│   │   ├── components/              # 面板组件：语言切换器、统计图表
+│   │   ├── locales/                 # 界面语言：en、ru、zh
+│   │   └── routes/                  # 面板路由与 API 密钥校验
+│   ├── index.html                   # 入口页面
+│   ├── public/                      # 面板静态资源（favicon.svg）
+│   └── package.json                 # 面板依赖——单独安装：bun install --cwd public
+├── signin-worker/                   # 账号登录服务——独立的包，有自己的镜像（docs/signin-worker.md）
+│   ├── server.js                    # 入口文件
+│   ├── lib/                         # 服务逻辑
+│   └── Dockerfile                   # 服务镜像：Node 20、Playwright、headless Chromium
+├── docker/                          # Dockerfile——服务端镜像；docker-compose.yml——基础编排，docker-compose.*.yml——其变体（redis、dev、dns、prod、signin 等）；*.env.example——对应的环境变量样例
+├── scripts/                         # fingerprint-injector.js——浏览器指纹注入脚本
+├── data/                            # data_template.json——账号数据文件样例
+├── tests/                           # 测试集（node:test）；运行——npm test，门禁 tools/test-gate.js
+├── tools/                           # 辅助脚本：测试门禁（gate-image/）、变异器（mutate.js）、二进制与发布构建、生产主机脚本（prod-host/）、诊断
+├── docs/                            # 设计、运维手册与工作日志（worklog/）；images/——README 用截图
+├── package.json                     # 后端依赖与脚本
+├── bun.lock                         # Bun 依赖锁文件
+├── docker-compose.local.yml         # fork 的本地编排：新旧代码对照
+├── eslint.config.mjs                # ESLint 配置
+├── vercel.json                      # Vercel 构建与部署
+├── AGENTS.md                        # 给代理的说明：bd 跟踪器、测试门禁、变异器、会话收尾
+├── CLAUDE.md                        # fork 的备注：概览、技术栈、部署、工作规则
+├── README.md                        # README（中文）
+├── README-en.md                     # README（英文）
+└── README-ru.md                     # README（俄文）
 ```
 
 ## 📖 API 文档

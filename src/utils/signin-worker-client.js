@@ -32,6 +32,10 @@ const { proxyLabelOf } = require('./proxy-label')
  * Since Qwen2API-byl every call of an account also says which proxy the account
  * is behind, by the letter `v2-acc.sh state` prints for it (`proxyLabel`):
  * the worker's lines of a failure name the proxy that way and no other.
+ *
+ * Since Qwen2API-wuw (2026-12-03) what a line of the log quotes of a text is
+ * cut by code points (cut, below): a sign above U+FFFF is one sign, not two
+ * code units, and half of one printed as U+FFFD.
  */
 
 // Worker error codes -> public sign-in error codes.
@@ -61,6 +65,12 @@ const CREDENTIAL = /\bBearer\s+\S+|eyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2
 const WORKER_SAID_CHARS = 160
 const WORKER_SAID_NOTHING = 'Signin worker rejected the request.'
 
+// A cut of a text by code points (Qwen2API-wuw; the tools of tools/prod-host cut so since Qwen2API-1g4):
+// `slice` counts code units, a sign above U+FFFF is two of them, and half of one prints as U+FFFD. The same
+// line as signin-worker/lib/egress-fetch.js; what is cut, and how many signs are kept, is as it was. Only what
+// the cut can keep is read — the first `to` signs lie within `2 * to` code units.
+const cut = (text, from, to) => Array.from(from >= 0 && to >= 0 ? text.slice(0, 2 * to) : text).slice(from, to).join('')
+
 /**
  * What the worker said of a failure, as a line of the app's log may show it
  * (Qwen2API-byl): the first line, at most 160 characters, on one line, masked.
@@ -71,13 +81,13 @@ const WORKER_SAID_NOTHING = 'Signin worker rejected the request.'
  */
 function workerSaid(message) {
   if (typeof message !== 'string') return WORKER_SAID_NOTHING
-  const said = message.split(/\r?\n/, 1)[0]
+  const said = cut(message.split(/\r?\n/, 1)[0]
     .replace(USERINFO, '//<credential>@')
     .replace(ADDRESS, '<address>')
     .replace(CREDENTIAL, '<credential>')
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ')
-    .trim().slice(0, WORKER_SAID_CHARS)
+    .trim(), 0, WORKER_SAID_CHARS)
   return said || WORKER_SAID_NOTHING
 }
 

@@ -367,7 +367,7 @@ async function main () {
         note: 'Authoritative count. Verify with the per-file sum in AGENTS.md ' +
           '("The test gate"). The -a on that grep is load-bearing: tool-prompt.test.js ' +
           'emits bytes that make grep call the stream binary, and without -a its whole ' +
-          'summary line — 133 tests — is silently dropped from the sum.',
+          'summary line — 134 tests — is silently dropped from the sum.',
         updated: new Date().toISOString().slice(0, 10)
       }, null, 2)}\n`)
       console.error(`${BAR}\nBLESSED: ${blessed.tests} tests / ${blessed.suites} suites ` +
@@ -402,7 +402,9 @@ async function main () {
       'Confirm by hand with the same per-file sum the gate computes:\n' +
       `  ${PER_FILE_SUM}\n` +
       'Keep the -a: without it grep calls tool-prompt.test.js\'s output binary and drops its\n' +
-      'summary line, quietly subtracting 133 tests from the number you are trusting.')
+      'summary line, quietly subtracting 134 tests from the number you are trusting. Keep the\n' +
+      'LC_ALL=C.UTF-8 in front of that grep too: the gate images set no locale, and in the C\n' +
+      'locale grep matches byte by byte — every summary line is dropped, the sum comes back empty.')
   }
   process.exit(last.code)
 }

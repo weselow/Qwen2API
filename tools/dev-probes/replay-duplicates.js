@@ -515,6 +515,25 @@ function resultText (content) {
   return JSON.stringify(content)
 }
 
+// The cap of a text by CODE POINTS (Qwen2API-r0b). A sign above U+FFFF is one sign, not two code
+// units, which is what `slice` counts: until now the two caps of buildMessages cut by code units,
+// and a sign on the edge of a cap went into the REQUEST — the one place of its class that changes
+// what the model sees — as half of itself, which `JSON.stringify` writes as an escape. The caps and
+// their numbers are as they were (--result-cap, --think-cap); what they count is signs, as the caps
+// of tools/prod-host do since Qwen2API-1g4.
+//
+// null when the text is within its cap; if not, its first `max` code points and an ellipsis. Only
+// the window that can hold the cap is read, as the worker's cut does (signin-worker/lib/
+// egress-fetch.js, Qwen2API-wuw): a tool result may be large, and the first `max + 1` code points
+// of a text lie within its first `2 * (max + 1)` code units. So the window alone says whether the
+// text is over its cap — one of `max` code points or fewer is `2 * max` units or fewer, the whole
+// text — and holds all the cap keeps. A sign that the far edge of the window cuts in half lies
+// beyond the cap and goes with the rest.
+function capHead (text, max) {
+  const points = Array.from(text.slice(0, 2 * (max + 1)))
+  return points.length <= max ? null : `${points.slice(0, max).join('')}…`
+}
+
 function buildMessages (parsed, onset, opts) {
   const { messages, calls } = parsed
   const endExclusive = calls[onset.i].mi
@@ -529,15 +548,18 @@ function buildMessages (parsed, onset, opts) {
         out.push({ type: 'tool_use', id: String(b.id || ''), name: String(b.name || ''), input: b.input ?? {} })
       } else if (b.type === 'tool_result') {
         let text = resultText(b.content)
-        if (opts.resultCap > 0 && text.length > opts.resultCap) {
+        if (opts.resultCap > 0) {
           // A NEUTRAL ellipsis, deliberately. The old banner ("truncated by
           // replay harness: N more chars") is itself a reason to re-fetch: it
           // announces that content is missing, which manufactures the very
           // behaviour being measured. Measured prior-result size at real repeats
           // was p50 897 B / p90 980 B, so the 1200-char default leaves the p90
           // result intact and this branch rarely fires at all.
-          text = `${text.slice(0, opts.resultCap)}…`
-          counters.truncatedResults++
+          const capped = capHead(text, opts.resultCap)
+          if (capped !== null) {
+            text = capped
+            counters.truncatedResults++
+          }
         }
         const block = { type: 'tool_result', tool_use_id: String(b.tool_use_id || ''), content: text }
         if (b.is_error === true) block.is_error = true
@@ -549,8 +571,9 @@ function buildMessages (parsed, onset, opts) {
         if (!opts.thinking) { counters.droppedThinking++; continue }
         let t = String(b.thinking || '')
         if (!t) continue
-        if (opts.thinkCap > 0 && t.length > opts.thinkCap) {
-          t = `${t.slice(0, opts.thinkCap)}…`
+        const cappedThinking = opts.thinkCap > 0 ? capHead(t, opts.thinkCap) : null
+        if (cappedThinking !== null) {
+          t = cappedThinking
           counters.truncatedThinking++
         }
         const block = { type: 'thinking', thinking: t }

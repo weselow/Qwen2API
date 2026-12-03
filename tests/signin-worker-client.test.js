@@ -655,3 +655,60 @@ test('Qwen2API-byl: every call of an account says which proxy it is behind, by t
     global()
   }
 })
+
+// Qwen2API-wuw (2026-12-03): what a line of the app's log quotes of a text is cut by code points — the class
+// Qwen2API-1g4 fixed in the tools that read these lines, and the worker's own cuts of it in
+// tests/signin-worker-egress.test.js. `slice` counts code units, and a sign above U+FFFF is two of them: on the
+// edge of the cut half of it came out, and printed as U+FFFD in the line itself. The place here is workerSaid —
+// the first line of what the worker said, 160 signs —, with a control that a text of the BMP comes out as it did.
+// Signs above U+FFFF: two of the logger's — U+1F310 and U+1F4DD —, and one of the plane 2.
+const SIGNS = [['the logger’s U+1F310', '\u{1F310}'], ['the logger’s U+1F4DD', '\u{1F4DD}'], ['a sign of the plane 2', '\u{20000}']]
+// A half of a sign on its own: what a cut by code units leaves where the sign stood.
+const LONE_HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+// `head` — of the BMP —, then the sign, then `tail`: the sign's first code unit is the one at head.length, so a
+// cut that ends at head.length + 1 by code units keeps half of the sign, and one by code points keeps it whole.
+const overTheUnit = (head, sign, tail = ' tail') => head + sign + tail
+
+test('Qwen2API-wuw: what the log of the application says the worker said of a failure — the first line, 160 signs — keeps a sign over the code unit 160 whole, where the cut by code units kept half of it; a text of the BMP comes out as it did', async t => {
+  let scripted = ''
+  const server = http.createServer((req, res) => {
+    req.on('data', () => {})
+    req.on('end', () => reply(res, 502, { code: 'egress_failed', message: scripted }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.() }))
+  const restore = freshClient({
+    API_KEY: 'offline',
+    V2_SESSION_MODE: 'browser',
+    QWEN_CHAT_PROXY_URL: 'https://chat.qwen.ai',
+    SIGNIN_WORKER_URL: `http://127.0.0.1:${server.address().port}`
+  })
+  try {
+    const client = require('../src/utils/signin-worker-client')
+    const said = async message => {
+      scripted = message
+      let caught
+      try { await client.egress('a@example.invalid', null, { url: '/api/v2/chats/new', body: '{}' }) } catch (error) { caught = error }
+      assert.equal(caught?.code, 'signin_upstream_error')
+      assert.equal(caught.workerCode, 'egress_failed')
+      return caught.message
+    }
+    for (const [what, sign] of SIGNS) {
+      const text = overTheUnit('x'.repeat(159), sign)
+      assert.ok(LONE_HALF.test(text.slice(0, 160)), `${what}: the sign stands over the code unit of the cut`)
+      const out = await said(text)
+      assert.equal(out, 'x'.repeat(159) + sign, `${what}`)
+      assert.equal(LONE_HALF.test(out), false, `${what}: no half of a sign`)
+      // All signs: a hundred and sixty of them, not eighty.
+      assert.equal(await said(sign.repeat(200)), sign.repeat(160), `${what}: a message of signs only`)
+      // Still the first line only, after the masks.
+      assert.equal(await said(`page.goto: ${sign}\nCall log:\n  - navigating`), `page.goto: ${sign}`, `${what}: the first line`)
+    }
+    // The control: a text of the BMP is cut as the code units cut it — a hundred and sixty signs, and no other number.
+    assert.equal(await said('x'.repeat(400)), 'x'.repeat(160))
+    assert.equal(await said('中文测试'.repeat(100)), '中文测试'.repeat(40))
+    assert.equal(await said('a\u0000b\nline two'), 'a b')
+  } finally {
+    restore()
+  }
+})

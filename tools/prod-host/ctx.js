@@ -7,6 +7,10 @@
 // is searched, so a match that cuts an address shows its masked pieces and never the address; an
 // address whose local part has one or two characters is masked too; and so is the value of a
 // URL's key=, sign=, token= or access_token=.
+// Since Qwen2API-1g4 (2026-12-03) the context is cut by code points, as «по символам» has said all
+// along: `slice` counted code units, and a sign above U+FFFF — an emoji; the app's logger puts one
+// in every third line of its log — is two of them. With 30 characters before the match, a search
+// for a model name cut the logger's emoji in half in 213 of its 279 matches on a saved window.
 
 // node ctx.js <file> <regex source> [before=60] [after=140] [max=12]
 // Печать совпадений с контекстом (по символам, не по байтам). Ничего никуда не отправляет; адреса и JWT маскируются.
@@ -17,14 +21,19 @@ const re = new RegExp(src, 'g');
 const b = +(B || 60), a = +(A || 140), max = +(MAX || 12);
 const text = new TextDecoder('utf-8', { fatal: false }).decode(fs.readFileSync(file)).replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '').replace(/\r\n/g, '\n');
 const mask = s => s.replace(/eyJ[A-Za-z0-9_.-]+/g, '<jwt>').replace(/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, '$1***@$2').replace(/([?&](?:key|sign|token|access_token)=)[^&\s"']+/gi, '$1<redacted>');
+// A cut of a text by code points, as `slice` reads it — the definition hour-stats.js, count.js and
+// window-look.js carry too (Qwen2API-1g4): a sign above U+FFFF is one sign, not two code units.
+const cut = (text, from, to) => Array.from(text).slice(from, to).join('');
 const lines = text.split('\n').map(mask);
 let n = 0;
 lines.forEach((l, i) => {
   re.lastIndex = 0;
   let m;
   while ((m = re.exec(l)) && n < max) {
-    const s = Math.max(0, m.index - b), e = Math.min(l.length, m.index + m[0].length + a);
-    console.log((i + 1) + ': ' + l.slice(s, m.index) + '⟦' + m[0] + '⟧' + l.slice(m.index + m[0].length, e));
+    // Where the match begins and ends among the signs of the line. The match itself is printed as
+    // the regular expression found it: a half of a sign is its own doing, not the cut's.
+    const at = Array.from(l.slice(0, m.index)).length, end = at + Array.from(m[0]).length;
+    console.log((i + 1) + ': ' + cut(l, Math.max(0, at - b), at) + '⟦' + m[0] + '⟧' + cut(l, end, end + a));
     n++;
     if (m[0].length === 0) re.lastIndex++;
   }

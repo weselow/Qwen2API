@@ -325,6 +325,33 @@ test('hour-stats.js: the chats/new road the whole retry takes, a switch that had
     assert.match(empty, /retries not made, the client gone while the attempt was out \(client_left\): 0\n/)
 })
 
+test('hour-stats.js: the line of a refresh that failed ends with what the page said of it (Qwen2API-xt4) — tallied by what stands in its bracket, as before, and printed with the line, a sign over the code unit of the cut whole', t => {
+    const dir = scratch(t)
+    const stamp = '2026-11-28T10:00:00.000Z'
+    // The sign of the logger standing over the code unit 150 of the line — the tool prints a line of the worker from 11 to 150.
+    const head = `${stamp} token-refresh failed (refused, status 200, code Bad_Request, 900 ms) — proxy A (message: `
+    const sign = '🌐', tail = ' Invalid request header)'
+    const edge = head + 'm'.repeat(149 - head.length) + sign + tail
+    // By code units the cut keeps the sign's first half, alone; by code points the sign, whole.
+    assert.ok(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])$/.test(edge.slice(11, 150)), 'the sign stands over the code unit of the cut')
+    const maskedMessage = `${stamp} token-refresh failed (refused, status 401, code unauthorized, 12 ms) — proxy B (message: Login expired for <address> (<ip>); sign in again)`
+    fs.writeFileSync(path.join(dir, 'worker.masked.log'), [
+        edge,
+        maskedMessage,
+        // A line from before the image: as it was.
+        `${stamp} token-refresh failed (network_error, 8183 ms) — proxy C, net::ERR_CONNECTION_RESET auth.qwen.ai/api/v2/auths/refresh`
+    ].join('\n') + '\n')
+    fs.writeFileSync(path.join(dir, 'app.masked.log'), '')
+    const stats = run('hour-stats.js', [dir])
+    // The tally is by what stands in the bracket after the marker — the milliseconds as N: the message stands after it, and no key changes.
+    assert.match(stats, /token-refresh failed: 3\n {2}1 × \(refused, status 200, code Bad_Request, N ms\)\n {2}1 × \(refused, status 401, code unauthorized, N ms\)\n {2}1 × \(network_error, N ms\)\n/)
+    // Each line is printed from its 11th sign to its 150th, its message with it; the sign over the code unit of the cut comes out
+    // whole, and is not cut in half.
+    assert.ok(stats.includes(`    ${edge.slice(11, 149)}${sign}\n`), stats)
+    assert.ok(stats.includes(`    ${Array.from(maskedMessage).slice(11, 150).join('')}\n`), stats)
+    assert.equal(stats.includes('\uFFFD'), false, stats)
+})
+
 // Qwen2API-9gu, item 6 (2026-11-28): the start record of cpu-watch.js told the number of processors under the name
 // `hz`, which is a tick rate. It is `cpus` now. The script reads /proc, so it does not run outside Linux: the
 // record is taken out of the file and made as the script makes it.
@@ -568,4 +595,150 @@ test('fetch-logs.sh: a fetch that ends well removes the directory on the host; K
     const calls = asked().length
     assert.equal(run('not a word').status, 2)
     assert.equal(asked().length, calls, 'the host was not asked')
+})
+
+// Qwen2API-1g4 (2026-12-03): the cuts of the JS tools of the directory count code points. An emoji is a sign
+// above U+FFFF — two code units — and `slice` counts code units: it cuts one in half, and the half comes out
+// as U+FFFD. The app's logger puts an emoji in every third line of its log (🌐, 📝, 🔄: 33 to 39 code units
+// into the line), and ctx.js, whose header said «по символам», cut the logger's emoji in half in 213 of the 279
+// matches of one search on a saved window. The caps of hour-stats.js, count.js and window-look.js met none in
+// three windows — free text all the same, cut by code points now, as the shell scripts that read the same lines
+// cut by characters since Qwen2API-fsp. The cut is one line, a copy in each of the four, as cutc is in the
+// scripts. print.js cuts no text; cpu-watch.js cuts the name of a profile folder and the line of /proc — ASCII
+// by construction.
+
+const CUT = "const cut = (text, from, to) => Array.from(text).slice(from, to).join('');"
+// The cuts by code points: the tool, the call as it stands in it, and how many times it stands.
+const CODE_POINT_CUTS = [
+    ['ctx.js', 'cut(l, Math.max(0, at - b), at)'], ['ctx.js', 'cut(l, end, end + a)'],
+    ['count.js', 'cut(mask(x.l), 20, 170)'],
+    ['hour-stats.js', 'cut(x.l, 11, 150)'], ['hour-stats.js', 'cut(W[i].l, 25, 110)'], ['hour-stats.js', 'cut(r.l, 25, 90)'],
+    ['hour-stats.js', 'cut(u.l, 25, 130)'], ['hour-stats.js', 'cut(norm(x.l.slice(25)), 0, 100)'], ['hour-stats.js', 'cut(norm(x.l.slice(21)), 0, 110)', 2],
+    ['window-look.js', ', 0, 190)'], ['window-look.js', 'cut(l, 0, width || 300)'], ['window-look.js', ', 0, 80)']
+]
+// Every slice of a string that stays by code units in the four, by what it is given: the arguments of the
+// command line and the cut's own array; a timestamp, a time and an hour; the head of a line up to a match in
+// ctx.js; in hour-stats.js what follows a timestamp for a test of it, what stands from a marker to the end, the
+// hour of a request and the arrays of its tallies; in window-look.js the arrays of its heads, of its rows and
+// of its window, and its totals line — the slice of the whole-retry lines, which show() never printed, is
+// out since Qwen2API-r0b. A new slice fails here until it is one of these — or goes through the cut.
+const UNIT_SLICES = {
+    'ctx.js': ['2', 'from, to', '0, m.index'],
+    'count.js': ['2', 'from, to', '0, 24', '0, 10', '11, 19'],
+    'hour-stats.js': ['2', 'from, to', '0, 24', '0, 10', '11, 19', "x.l.indexOf('token-refresh failed')", '25', '25', '25', '0, 12', '11, 15', '21', '21', '0, 14'],
+    'window-look.js': ['2', 'from, to', '0, 2', '0, top || 40', '-tail', '0, 900', '-40']
+}
+
+test('the JS tools of the directory cut by code points: the cut is defined once in each of the four, the same line, every cut of a line of text goes through it, and a slice of a string stays by code units only where the table of them says what it is given', () => {
+    for (const [name, said] of Object.entries(UNIT_SLICES)) {
+        const lines = read(name).split('\n')
+        assert.equal(lines.filter(line => line === CUT).length, 1, `${name}: the cut is defined once, as the others have it`)
+        const code = lines.filter(line => !line.startsWith('//')).join('\n')
+        for (const [of, call, times = 1] of CODE_POINT_CUTS) {
+            if (of === name) assert.equal(code.split(call).length - 1, times, `${name}: ${call} stands ${times === 1 ? 'once' : `${times} times`}`)
+        }
+        // Every slice of the file outside its comments, by what it is given.
+        const slices = [...code.matchAll(/\.slice\(([^()]*(?:\([^()]*\))?[^()]*)\)/g)].map(match => match[1])
+        assert.deepEqual(slices.sort(), [...said].sort(), `${name}: the slices by code units are those of the table, and no other`)
+    }
+})
+
+// A sign over the code unit of a cut: `head` — ASCII — then the sign, then `tail`. The sign's first code unit is
+// the one at head.length: a cut by code points that ends there keeps the sign, the same cut by code units keeps
+// its first half — which prints as U+FFFD.
+const overTheUnit = (head, sign, tail = ' tail') => head + sign + tail
+const LONE_HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+// Signs above U+FFFF: two of the logger's, and one of the plane 2.
+const SIGNS = [['the logger’s 🌐', '🌐'], ['the logger’s 📝', '📝'], ['a sign of the plane 2', '\u{20000}']]
+
+test('ctx.js counts its context by code points: a sign over the code unit of the cut — b signs before the match, a after it — comes out whole; the cut by code units kept half of it', t => {
+    const file = path.join(scratch(t), 'app.log')
+    for (const [what, sign] of SIGNS) {
+        const before = `tag ${sign}0123456789MATCH`, after = `MATCH0123456789${sign} end`
+        // Eleven signs of context on each side of the match: the sign and ten digits. By code units the cut
+        // ended between the halves of the sign before the match, and began between them after it.
+        assert.ok(LONE_HALF.test(before.slice(5, 16)) && LONE_HALF.test(after.slice(5, 16)), `${what}: the sign stands over the code unit of the cut`)
+        fs.writeFileSync(file, `${before}\n${after}\n`)
+        const out = run('ctx.js', [file, 'MATCH', 11, 11, 5])
+        assert.equal(out, `1: ${sign}0123456789⟦MATCH⟧\n2: ⟦MATCH⟧0123456789${sign}\n[${file}: 2 matches]\n`, what)
+    }
+})
+
+test('count.js cuts the line of the tokens to refresh by code points: a sign over the code unit 170 comes out whole; the cut by code units kept half of it', t => {
+    const dir = scratch(t)
+    fs.writeFileSync(path.join(dir, 'worker.masked.log'), '2026-11-28T10:00:00.000Z request POST /egress -> 200 850ms\n')
+    for (const [what, sign] of SIGNS) {
+        const head = '2026-11-28 10:00:01 [INFO] [TOKEN] 发现 3 个令牌需要刷新: '.padEnd(169, 'x')
+        fs.writeFileSync(path.join(dir, 'app.masked.log'), `${overTheUnit(head, sign)}\n`)
+        assert.ok(LONE_HALF.test(overTheUnit(head, sign).slice(20, 170)), `${what}: the sign stands over the code unit of the cut`)
+        const out = run('count.js', [dir])
+        assert.ok(out.includes(`  10:00:01 ${head.slice(20)}${sign}\n`), `${what}:\n${out}`)
+        assert.ok(!out.includes('\uFFFD'), `${what}: no sign is cut in half`)
+    }
+})
+
+test('hour-stats.js cuts by code points: a sign over the code unit of each of its cuts — the refreshes, the call after one, the refresh in the line of that call, a refusal, the shapes of the other lines of the worker and of the app’s errors and warnings — comes out whole', t => {
+    const dir = scratch(t)
+    for (const [what, sign] of SIGNS) {
+        const stamp = '2026-11-28T10:00:00.000Z', app = '2026-11-28 10:00:02 '
+        // A head of a line for each cut, ASCII up to the sign: the sign's first code unit is the last the cut
+        // by code units keeps. The other line of the worker and the lines of the app are cut after their
+        // timestamp is dropped — 25 and 21 code units —, so there the count is from it.
+        const heads = {
+            long: `${stamp} token-refresh ok (100 ms, 5 min left) `.padEnd(149, 'x'),
+            short: `${stamp} token-refresh ok (100 ms, 5 min left) `.padEnd(89, 'x'),
+            call: `${stamp} egress /api/v2/chats/new -> 200 (5 ms) `.padEnd(109, 'x'),
+            refusal: `${stamp} egress /api/v2/chats/new -> 200 (1200 ms) — code unauthorized `.padEnd(129, 'x'),
+            unknown: `${stamp} ${'y'.repeat(99)}`,
+            error: `${app}[ERROR] [CHAT] ${'y'.repeat(95)}`,
+            warning: `${app}[WARN] [CHAT] ${'y'.repeat(96)}`
+        }
+        // The bounds of each cut as the tool has them: by code units it keeps half the sign.
+        const bounds = { long: [11, 150], short: [25, 90], call: [25, 110], refusal: [25, 130], unknown: [25, 125], error: [21, 131], warning: [21, 131] }
+        const line = name => {
+            const made = overTheUnit(heads[name], sign)
+            const [from, to] = bounds[name]
+            assert.ok(LONE_HALF.test(made.slice(from, to)), `${what}, ${name}: the sign stands over the code unit of the cut`)
+            return made
+        }
+        fs.writeFileSync(path.join(dir, 'worker.masked.log'), ['short', 'long', 'call', 'refusal', 'unknown'].map(line).join('\n') + '\n')
+        fs.writeFileSync(path.join(dir, 'app.masked.log'), ['error', 'warning'].map(line).join('\n') + '\n')
+        const out = run('hour-stats.js', [dir])
+        assert.ok(out.includes(`    ${heads.long.slice(11)}${sign}\n`), `${what}: the refresh line, 11 to 150\n${out}`)
+        assert.ok(out.includes(`  after 10:00:00 ${heads.short.slice(25)}${sign} -> +0 ms ${heads.call.slice(25)}${sign}\n`), `${what}: the refresh in the line of the call after it, 25 to 90, and that call, 25 to 110\n${out}`)
+        assert.ok(out.includes(`    10:00:00 ${heads.refusal.slice(25)}${sign}\n`), `${what}: the refusal, 25 to 130\n${out}`)
+        assert.ok(out.includes(`  1 × ${'y'.repeat(99)}${sign}\n`), `${what}: the shape of the line of the worker the tool does not know\n${out}`)
+        assert.ok(out.includes(`  1 × ERROR] [CHAT] ${'y'.repeat(95)}${sign}\n`), `${what}: the shape of the error\n${out}`)
+        assert.ok(out.includes(`  1 × WARN] [CHAT] ${'y'.repeat(96)}${sign}\n`), `${what}: the shape of the warning\n${out}`)
+        assert.ok(!out.includes('\uFFFD'), `${what}: no sign is cut in half`)
+    }
+})
+
+test('window-look.js cuts by code points: a sign over the code unit of its shape, of a line show() prints and of the request line after a cancelled stream comes out whole', t => {
+    const dir = scratch(t)
+    const file = path.join(dir, 'look.txt')
+    for (const [what, sign] of SIGNS) {
+        // The shape of an app line: the timestamp gone, its numbers as N — the first 190 signs of what is left.
+        const error = overTheUnit(`2026-11-28 10:00:02 [ERROR] [CHAT] ${'y'.repeat(189 - 'N:N:N [ERROR] [CHAT] '.length)}`, sign)
+        assert.ok(LONE_HALF.test(error.replace(/^\S+\s+/, '').replace(/\d+/g, 'N').slice(0, 190)), `${what}: the sign stands over the code unit of the cut of the shape`)
+        // A line mid_stream, shown with a width of 260.
+        const mid = overTheUnit('2026-11-28 10:00:03 [WARN] [CHAT] mid_stream '.padEnd(259, 'y'), sign)
+        // A stream cancelled without a head line, begun inside the window, and the request line that follows
+        // it: its timestamp dropped, the first 80 signs of the rest.
+        const request = 'request POST /egress -> 200 5ms '.padEnd(79, 'y')
+        const after = overTheUnit(`2026-11-28T10:01:00.100Z ${request}`, sign)
+        assert.ok(LONE_HALF.test(after.slice(25, 105)), `${what}: the sign stands over the code unit of the cut of the request line`)
+        fs.writeFileSync(path.join(dir, 'worker.masked.log'), [
+            '2026-11-28T10:00:00.000Z request POST /egress -> 200 5ms',
+            '2026-11-28T10:01:00.000Z egress-stream /api/v2/chat/completions cancelled (100 ms)',
+            after
+        ].join('\n') + '\n')
+        fs.writeFileSync(path.join(dir, 'app.masked.log'), `${error}\n${mid}\n`)
+        run('window-look.js', [dir, file])
+        const out = fs.readFileSync(file, 'utf8')
+        assert.ok(out.includes(`  1x N:N:N [ERROR] [CHAT] ${'y'.repeat(189 - 'N:N:N [ERROR] [CHAT] '.length)}${sign}\n`), `${what}: the shape, 190 signs\n${out}`)
+        assert.ok(out.includes(`  ${mid.slice(0, 259)}${sign}\n`), `${what}: the line show() prints, 260 signs\n${out}`)
+        assert.ok(out.includes(`  10:01:00 | 100 | ${request}${sign}\n`), `${what}: the request line after the cancelled stream, 80 signs\n${out}`)
+        assert.ok(!out.includes('\uFFFD'), `${what}: no sign is cut in half`)
+    }
 })

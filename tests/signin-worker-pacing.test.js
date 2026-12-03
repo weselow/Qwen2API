@@ -535,12 +535,19 @@ test('Qwen2API-nch: no load waits for its turn longer than loadMaxWaitMs — one
   // The gap after the first load is a minute or two; the limit is a third of a second.
   const { post, dataDir } = await start(t, { signer, loadMinIntervalMs: 60000, loadMaxWaitMs: 400 })
   for (const email of ['first@example.invalid', 'second@example.invalid']) withProfile(dataDir, email)
-  const answers = await Promise.all(['first@example.invalid', 'second@example.invalid'].map(email => renewal(post, email)))
-  assert.deepEqual(answers.map(response => response.status), [200, 200])
+  // The second load is asked for once the first has answered, and so reaches the queue after the first
+  // load began: the limit it is held to is counted from its own arrival there. Asked for together, the
+  // two reach the queue within a millisecond of each other, and the first load begins when the timer of
+  // a quiet queue's first turn wakes — on Windows 0.2–16 ms after it was armed, the tick of its clock —
+  // and that much comes off the reading below (Qwen2API-b02: 388 and 389 ms read, where 5 was allowed).
+  assert.equal((await renewal(post, 'first@example.invalid')).status, 200)
+  assert.equal((await renewal(post, 'second@example.invalid')).status, 200)
   const starts = signer.calls.filter(call => call.op === 'renew').map(call => call.at).sort((a, b) => a - b)
   assert.equal(starts.length, 2)
-  // Never before the limit (timers do not fire early), and long before the gap would have let it.
-  assert.ok(starts[1] - starts[0] >= 400 - SLOP, `${starts[1] - starts[0]}ms until the second load`)
+  // At the limit: not before it, and by nothing allowed — the queue hands out no turn before its time
+  // by the wall clock (Qwen2API-1ja), and the second's time is its own arrival and the limit. And long
+  // before the gap would have let it.
+  assert.ok(starts[1] - starts[0] >= 400, `${starts[1] - starts[0]}ms until the second load`)
   assert.ok(starts[1] - starts[0] < 5000, `${starts[1] - starts[0]}ms until the second load`)
 })
 
@@ -823,11 +830,14 @@ test('Qwen2API-nch: a turn that began late — a loaded machine — is what the 
 })
 
 // A timer wakes a waiting turn when the loop's clock says its time has come, and that is not the wall
-// clock: it counts in whole milliseconds, from wherever the loop's iteration stood when the timer was
-// armed. So a turn came before its own time by the wall clock (Qwen2API-1ja: 16 of 300 on a quiet
-// machine, 75 of 1500 under one), and the turn after it — armed by the wall clock — a millisecond less
-// than its gap after it by the clock a caller dates with: two pages loaded 149 ms apart at an interval
-// of 150 (signin-worker-egress.test.js). Since Qwen2API-1ja the queue waits out what is left to a
+// clock: it is the monotonic one read in whole milliseconds, and a timer wakes both before and after
+// the instant it was armed for — before, by as much as the fraction that reading cut off (to 0.9 ms);
+// after, by as long as the loop takes to look again (to 1.9 ms under Linux, 16 ms under Windows;
+// Qwen2API-b02) — while the wall clock's whole milliseconds do not keep step with it. So a turn came
+// before its own time by the wall clock (Qwen2API-1ja: 16 of 300 on a quiet machine, 75 of 1500 under
+// one), and the turn after it — armed by the wall clock — a millisecond less than its gap after it by
+// the clock a caller dates with: two pages loaded 149 ms apart at an interval of 150
+// (signin-worker-egress.test.js). Since Qwen2API-1ja the queue waits out what is left to a
 // turn's time. Staged with both clocks in the test's hand — the timers are t.mock.timers', the wall
 // clock a number — and read exactly: nothing here depends on real time. The first form of this test
 // let the timer run on the real clock against a wall clock 150 ms behind it, and allowed the rest

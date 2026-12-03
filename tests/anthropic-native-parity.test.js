@@ -1150,6 +1150,156 @@ describe('truncation never leaves half a surrogate pair', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Qwen2API-r0b: los dos topes cuentan PUNTOS de codigo. Hasta aqui cortaban por unidades UTF-16 y
+// tiraban la mitad suelta — lo de arriba sigue valiendo: no queda media pareja —, y en el borde del
+// tope el signo se perdia ENTERO donde el tope deja `n - 1` puntos. Estos dicen cuanto se conserva y
+// que uno, entero. Sobre los archivos de main dbaf4a7 los de signo estan rojos; los controles del BMP
+// y de la mitad suelta, verdes en los dos arboles.
+describe('the caps keep code points: a sign over the code unit of the cap is kept whole (Qwen2API-r0b)', () => {
+  // LEDGER_DIGEST_CHARS y LEDGER_ARGS_CHARS (agent-turn.js), THINKING_CHARS_PER_MESSAGE (anthropic.js).
+  const DIGEST_CAP = 120;
+  const ARGS_CAP = 200;
+  const SIGNS_R0B = [['📝 of the logger', '\u{1F4DD}'], ['a sign of the plane 2', '\u{20000}']];
+  const hasLone = (value) =>
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(value) || /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value);
+  // Lo que `JSON.stringify` hace de una mitad suelta; un signo entero lo escribe como es.
+  const ESCAPED_HALF = /\\ud[89a-f][0-9a-f]{3}/i;
+  // La linea del ledger de una llamada de Read con su resultado: `#1 Read <argumentos> -> <digest>`.
+  const ledgerRow = (args, content) => buildToolHistoryLedger([
+    {
+      role: 'assistant',
+      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'Read', arguments: JSON.stringify(args) } }]
+    },
+    { role: 'tool', tool_call_id: 'c1', content }
+  ]).split('\n').find(l => l.includes(' -> '));
+  const digestOf = (content) => { const row = ledgerRow({ file_path: 'a.txt' }, content); return row.slice(row.indexOf(' -> ') + 4); };
+  const argsOf = (args) => { const row = ledgerRow(args, 'ok'); return row.slice('#1 Read '.length, row.indexOf(' -> ')); };
+  // El razonamiento retenido de un turno que solo penso, y el sobre entero como va al modelo.
+  const retained = async (thinking) => {
+    const { body } = await buildInternalRequest({
+      model: 'qwen3.8-max',
+      max_tokens: 256,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'a' }] },
+        { role: 'assistant', content: [{ type: 'thinking', thinking }] },
+        { role: 'user', content: [{ type: 'text', text: 'b' }] }
+      ]
+    });
+    return { kept: historyLines(body).find(l => l.role === 'assistant').content, envelope: body.messages[0].content };
+  };
+
+  it('the ledger: the digest and the arguments keep the cap in signs — a sign over the code unit of the cap comes out whole, and a text of more units than the cap and no more points is not cut', () => {
+    // The caps as the code has them: 120 for the digest, 200 for the arguments. An expectation built
+    // on these numbers goes red the moment one of them moves (the mutation run of Qwen2API-r0b).
+    assert.equal(digestOf('z'.repeat(121)), `${'z'.repeat(119)}…`, 'the digest caps at 120');
+    for (const [what, sign] of SIGNS_R0B) {
+      // 118 letras, el signo y mas: por unidades el tope dejo 119 — la primera mitad del signo la
+      // ultima — y la tiro. El signo quedaba fuera, entero.
+      const over = `${'z'.repeat(DIGEST_CAP - 2)}${sign}tail`;
+      assert.ok(hasLone(over.slice(0, DIGEST_CAP - 1)), `${what}: the sign stands over the code unit of the digest's cap`);
+      assert.equal(digestOf(over), `${'z'.repeat(DIGEST_CAP - 2)}${sign}…`, `${what}: the digest keeps its ${DIGEST_CAP - 1} signs, the sign whole`);
+      assert.equal(digestOf(sign.repeat(DIGEST_CAP)), sign.repeat(DIGEST_CAP), `${what}: ${DIGEST_CAP} signs are ${2 * DIGEST_CAP} units and the cap's ${DIGEST_CAP} points — not cut`);
+      assert.equal(digestOf(`${sign.repeat(DIGEST_CAP)}t`), `${sign.repeat(DIGEST_CAP - 1)}…`, `${what}: ${DIGEST_CAP} signs and one more — the first point over the cap, right where the cap by units saw nothing`);
+      assert.equal(digestOf(sign.repeat(DIGEST_CAP + 1)), `${sign.repeat(DIGEST_CAP - 1)}…`, `${what}: ${DIGEST_CAP + 1} signs, all of them astral — the cap's ${DIGEST_CAP - 1} and an ellipsis`);
+      assert.equal(digestOf(`${sign.repeat(DIGEST_CAP - 1)}tail`), `${sign.repeat(DIGEST_CAP - 1)}…`, `${what}: ${DIGEST_CAP - 1} signs and more — the cap's ${DIGEST_CAP - 1} and an ellipsis`);
+      // Los argumentos: seis unidades de JSON, 192 letras y el signo — su primera unidad es la 199
+      // que el tope deja por unidades.
+      const canonical = `{"q":"${'b'.repeat(192)}${sign}tail"}`;
+      assert.ok(hasLone(canonical.slice(0, ARGS_CAP - 1)), `${what}: the sign stands over the code unit of the arguments' cap`);
+      assert.equal(argsOf({ q: `${'b'.repeat(192)}${sign}tail` }), `{"q":"${'b'.repeat(192)}${sign}…`, `${what}: the arguments keep their ${ARGS_CAP - 1} signs, the sign whole`);
+    }
+  });
+
+  it('the ledger: the control of the BMP — the digest and the arguments keep what they kept', () => {
+    // Las mismas aserciones sin signo por encima de U+FFFF: bajo el tope entero, en el tope entero,
+    // uno mas, `tope - 1` y una elipsis. Verde en main dbaf4a7 tambien.
+    for (const sign of ['z', '聊']) {
+      assert.equal(digestOf(sign.repeat(DIGEST_CAP - 1)), sign.repeat(DIGEST_CAP - 1), `${JSON.stringify(sign)}: under the cap, whole`);
+      assert.equal(digestOf(sign.repeat(DIGEST_CAP)), sign.repeat(DIGEST_CAP), `${JSON.stringify(sign)}: at the cap, whole`);
+      assert.equal(digestOf(sign.repeat(DIGEST_CAP + 1)), `${sign.repeat(DIGEST_CAP - 1)}…`, `${JSON.stringify(sign)}: one over the cap`);
+    }
+    // `{"file_path":"` son 14 unidades y `"}` dos: 184 signos del camino ponen los argumentos en el tope.
+    assert.equal(argsOf({ file_path: 'a.txt' }), '{"file_path":"a.txt"}', 'short arguments are not cut');
+    assert.equal(argsOf({ file_path: 'c'.repeat(184) }), `{"file_path":"${'c'.repeat(184)}"}`, 'at the cap, whole');
+    assert.equal(argsOf({ file_path: `${'c'.repeat(185)}tail` }), `{"file_path":"${'c'.repeat(185)}…`, 'one over the cap — the first 199 signs and an ellipsis');
+  });
+
+  it('the retained thinking: a sign over the code unit of the cap is kept whole, and the cap keeps its 1200 signs', async () => {
+    for (const [what, sign] of SIGNS_R0B) {
+      // La ventana por unidades empezo dentro del signo: la mitad baja quedo suelta y la tiro, y el
+      // signo se perdio entero. Es la unica geometria del borde por la cola: el signo es el primero
+      // que el tope conserva por puntos cuando quedan 1198 puntos tras el, y entonces la ventana por
+      // unidades cae en su mitad baja. Aqui el signo queda, y con el la elipsis.
+      const split = `${'x'.repeat(400)}${sign}${'y'.repeat(1198)}`;
+      assert.equal(Array.from(split).slice(-1199)[0], sign, `${what}: by code points the sign is the first the cap keeps`);
+      assert.ok(hasLone(split.slice(split.length - 1199)), `${what}: by code units the cut began inside the sign`);
+      const sent = await retained(split);
+      assert.equal(sent.kept, `[THINKING]\n…${sign}${'y'.repeat(1198)}\n[END THINKING]`, `${what}: the thinking in the request`);
+      assert.ok(sent.envelope.includes(`[THINKING]\\n…${sign}`) && !ESCAPED_HALF.test(sent.envelope), `${what}: the model reads the sign, not an escape of half of it`);
+      // Un signo ENTERO justo antes de la ventana — quedan 1199 puntos tras el —: los dos cortes
+      // conservan lo mismo, sin el.
+      const before = `${'x'.repeat(5)}${sign}${'y'.repeat(1199)}`;
+      assert.ok(!before.slice(before.length - 1199).includes(sign) && !hasLone(before.slice(before.length - 1199)), `${what}: by code units the window begins after the sign, whole`);
+      assert.equal((await retained(before)).kept, `[THINKING]\n…${'y'.repeat(1199)}\n[END THINKING]`, `${what}: a sign right before the window is not kept, by the one count or the other`);
+      // 1200 unidades y 1199 puntos: bajo el tope por las dos cuentas — entero y sin elipsis, como antes.
+      const within = `${'x'.repeat(400)}${sign}${'y'.repeat(798)}`;
+      assert.equal(within.length, 1200, `${what}: 1200 code units`);
+      assert.equal(Array.from(within).length, 1199, `${what}: 1199 code points`);
+      assert.equal((await retained(within)).kept, `[THINKING]\n${within}\n[END THINKING]`, `${what}: 1199 points are within the cap — kept whole`);
+      // Todo signos: 1200 son 2400 unidades y los 1200 puntos del tope — entero; 1201, los ultimos
+      // 1199 y una elipsis.
+      assert.equal((await retained(sign.repeat(1200))).kept, `[THINKING]\n${sign.repeat(1200)}\n[END THINKING]`, `${what}: 1200 signs are not cut`);
+      assert.equal((await retained(sign.repeat(1201))).kept, `[THINKING]\n…${sign.repeat(1199)}\n[END THINKING]`, `${what}: 1201 signs — the last 1199 and an ellipsis`);
+    }
+  });
+
+  it('the retained thinking: the control of the BMP — the cap keeps what it kept', async () => {
+    // Las mismas aserciones sin signo por encima de U+FFFF. Verde en main dbaf4a7 tambien.
+    assert.equal((await retained('z'.repeat(1200))).kept, `[THINKING]\n${'z'.repeat(1200)}\n[END THINKING]`, 'at the cap, whole');
+    assert.equal((await retained('z'.repeat(1201))).kept, `[THINKING]\n…${'z'.repeat(1199)}\n[END THINKING]`, 'one over the cap — the last 1199 and an ellipsis');
+    assert.equal((await retained('聊'.repeat(1201))).kept, `[THINKING]\n…${'聊'.repeat(1199)}\n[END THINKING]`, 'a sign of three bytes: one over the cap');
+    assert.equal((await retained(`${'x'.repeat(3)}${'y'.repeat(1198)}`)).kept, `[THINKING]\n…x${'y'.repeat(1198)}\n[END THINKING]`, '1201 units: the head of two goes, the rest stays');
+  });
+
+  it('a loose half the text itself carries at the edge of the cut is thrown away — the cut by code points parts no pair, so the loose one can only be the text’s', async () => {
+    // Un cliente puede mandar un subrogado sin pareja dentro de su JSON. Antes el corte partia las
+    // parejas y este tiraba las mitades; ahora no hay pareja partida, y la mitad suelta que venga del
+    // texto se sigue tirando: al modelo no le llega un escape `\udXXX` por razonamiento.
+    assert.equal(digestOf(`${'z'.repeat(118)}\uD83Dtail`), `${'z'.repeat(118)}…`, 'the digest: a loose high half where the cap ends');
+    assert.equal(digestOf(`\uDCDD${'z'.repeat(130)}`), `${'z'.repeat(118)}…`, 'the digest: a loose low half where the text begins');
+    const sent = await retained(`${'x'.repeat(5)}\uDCDD${'y'.repeat(1198)}`);
+    assert.equal(sent.kept, `[THINKING]\n…${'y'.repeat(1198)}\n[END THINKING]`, 'the thinking: a loose low half where the kept tail begins');
+    assert.ok(!ESCAPED_HALF.test(sent.envelope), 'no half reaches the model as an escape');
+  });
+
+  it('the two caps are what Array.from gives — the first, or the last, `cap - 1` code points and an ellipsis — over texts mixed of four kinds of sign around the cap', async () => {
+    // El corte lee solo la ventana que puede contener lo que el tope conserva; esto lo tiene igual a
+    // `Array.from` del texto entero sobre textos donde la ventana cae en cualquier parte. Cuatro
+    // clases de signo: del BMP, por encima de U+FFFF, una mitad suelta, y de tres bytes del BMP.
+    const KINDS = ['z', '\u{1F4DD}', '\uD83D', '聊'];
+    const text = (points, seed) => {
+      let x = seed;
+      return Array.from({ length: points }, () => { x = (x * 1103515245 + 12345) % 2147483648; return KINDS[x % 4]; }).join('');
+    };
+    const noLooseEnds = (s) => s.replace(/^[\uDC00-\uDFFF]/, '').replace(/[\uD800-\uDBFF]$/, '');
+    const byHead = (t, cap) => (Array.from(t).length > cap ? `${noLooseEnds(Array.from(t).slice(0, cap - 1).join(''))}…` : t);
+    const byTail = (t, cap) => (Array.from(t).length > cap ? `…${noLooseEnds(Array.from(t).slice(1 - cap).join(''))}` : t);
+    for (let seed = 1; seed <= 6; seed++) {
+      for (const points of [115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126]) {
+        const mixed = text(points, seed);
+        assert.equal(digestOf(mixed), byHead(mixed, DIGEST_CAP), `the digest of ${points} points, seed ${seed}`);
+      }
+    }
+    for (let seed = 1; seed <= 3; seed++) {
+      for (const points of [1195, 1196, 1197, 1198, 1199, 1200, 1201, 1202, 1203, 1204, 1205, 1206]) {
+        const mixed = text(points, seed);
+        assert.equal((await retained(mixed)).kept, `[THINKING]\n${byTail(mixed, 1200)}\n[END THINKING]`, `the thinking of ${points} points, seed ${seed}`);
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Dos decisiones que este arreglo toma A PROPOSITO, pinchadas para que se vean.
 describe('thinking retention: the deliberate edges', () => {
   it('retains thinking even when the request declares no tools', async () => {

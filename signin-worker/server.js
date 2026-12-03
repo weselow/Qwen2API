@@ -94,6 +94,14 @@
  *   resident-close open_failed (3 pages) — proxy C, page.goto: net::ERR_CONNECTION_CLOSED at https://chat.qwen.ai/
  *   request POST /egress -> 502 8188ms — egress_failed, proxy C, net::ERR_CONNECTION_RESET chat.qwen.ai/api/v2/chats/new
  *
+ * Since Qwen2API-xt4 (2026-12-03) the line of a token refresh that failed
+ * ends with what the page said of it, in a bracket of its own — qwen.ai's
+ * message of a refusal, the browser's word of a page error —, shown as the
+ * message of a refused answer is (egress-fetch.js#shownText): one line, at
+ * most 200 characters, with no address and no credential in it:
+ *
+ *   token-refresh failed (refused, status 200, code Bad_Request, 900 ms) — proxy A (message: Invalid request header)
+ *
  * Design: docs/browser-egress-design.md.
  */
 const http = require('node:http')
