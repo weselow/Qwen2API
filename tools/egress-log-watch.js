@@ -381,6 +381,8 @@ function bodyRefusal(said) {
     // The bracket of the message, at the end of the note; a code that ends in a bracket of its own is not one.
     const parts = /^(.*?)\s*\(message: .*\)$/.exec(said)
     const note = parts ? parts[1] : said
+    // A code is a token of qwen.ai's — unauthorized, FAIL_SYS_USER_VALIDATE: ASCII in every one seen.
+    // The cap stays by code units (Qwen2API-1g4).
     if (note.startsWith('code ')) return { code: note.slice(5).trim().slice(0, 80) }
     return note === 'refused, no code' ? { code: NO_CODE } : null
 }
@@ -1030,8 +1032,10 @@ function readAppLine(report, level, message, at) {
         report.switchNowhere = message === '所有账户令牌都不可用'
     } else if (level === 'ERROR' || level === 'WARN') {
         bump(report, `app.unclassified.${level}`)
-        // What the message is, without the account in it: a log owes nobody those.
-        const shape = message.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<account>').slice(0, 160)
+        // What the message is, without the account in it: a log owes nobody those. The cut is by code
+        // points (Qwen2API-1g4): the first 160 signs, an emoji one of them — `slice` counts code units
+        // and cuts a sign above U+FFFF in half, which the list of the unknown shows as U+FFFD.
+        const shape = Array.from(message.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<account>')).slice(0, 160).join('')
         report.unknown.set(shape, (report.unknown.get(shape) || 0) + 1)
     }
 }

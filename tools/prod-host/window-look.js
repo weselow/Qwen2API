@@ -5,6 +5,9 @@
 // 75151f2c0ba5428a05029ecfbe7351681d1a29ca051b538c671755e7e94852bb. It runs on the development
 // machine: what the logs of one window say, from the masked copies of both containers that
 // fetch-logs.sh keeps. Reads only.
+// Since Qwen2API-1g4 (2026-12-03): the cuts of a line of text — the shapes, the lines show() prints,
+// the request line after a cancelled stream — are by code points: an emoji is one sign, not two code
+// units, as `slice` counts. What is cut, and how many signs are kept, is as it was.
 //
 // node window-look.js <dir with worker.masked.log and app.masked.log> <out file> — read-only.
 // What the logs of one window say — by hours: the calls, the heads and ends of streams, the token
@@ -22,10 +25,14 @@ const read = name => { try { return fs.readFileSync(dir + '/' + name, 'utf8').sp
 const worker = read('worker.masked.log');
 const app = read('app.masked.log');
 const hms = line => { const m = /^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2}:\d{2})/.exec(line); return m ? m[1] : null; };
+// The hour «HH» of a timestamp the regex above has read — ASCII by construction — stays by code units.
 const hour = line => { const t = hms(line); return t ? t.slice(0, 2) : null; };
 const lines = [];
 const say = s => lines.push(s);
-const shape = l => l.replace(/^\S+\s+/, '').replace(/[A-Za-z0-9._%+-]{1,3}\*\*\*@[A-Za-z0-9.-]+/g, '<account>').replace(/[0-9a-f]{16,}/g, '<hex>').replace(/\d+/g, 'N').slice(0, 190);
+// A cut of a text by code points, as `slice` reads it — the definition ctx.js, count.js and
+// hour-stats.js carry too (Qwen2API-1g4): a sign above U+FFFF is one sign, not two code units.
+const cut = (text, from, to) => Array.from(text).slice(from, to).join('');
+const shape = l => cut(l.replace(/^\S+\s+/, '').replace(/[A-Za-z0-9._%+-]{1,3}\*\*\*@[A-Za-z0-9.-]+/g, '<account>').replace(/[0-9a-f]{16,}/g, '<hex>').replace(/\d+/g, 'N'), 0, 190);
 function heads(name, rows, top) {
   const h = {};
   for (const l of rows) { const s = shape(l); h[s] = (h[s] || 0) + 1; }
@@ -35,7 +42,7 @@ function heads(name, rows, top) {
 function show(name, rows, tail, width) {
   say('--- ' + name + ': ' + rows.length + (rows.length ? ' (first ' + hms(rows[0]) + ', last ' + hms(rows[rows.length - 1]) + ')' : ''));
   if (tail === 0) return;
-  for (const l of rows.slice(-tail)) say('  ' + l.slice(0, width || 300));
+  for (const l of rows.slice(-tail)) say('  ' + cut(l, 0, width || 300));
 }
 say('window: worker ' + hms(worker[0]) + ' .. ' + hms(worker[worker.length - 1]) + ' (' + worker.length + ' lines) | app ' + hms(app[0]) + ' .. ' + hms(app[app.length - 1]) + ' (' + app.length + ' lines)');
 show('app start flags', app.filter(l => /^\s+(dataSaveMode|chatCreationTransport|completionsTransport):/.test(l)), 6, 200);
@@ -74,6 +81,7 @@ for (const h of [...hours].sort()) {
   const c = rows => rows.filter(l => hour(l) === h).length;
   say([h].concat(Object.values(W).map(c), Object.values(A).map(c)).join(' | '));
 }
+// The totals line: names of its own and counts — ASCII by construction — stays by code units.
 say('=== totals: ' + Object.keys(W).concat(Object.keys(A)).map((k, i) => k + ' ' + (Object.values(W).concat(Object.values(A))[i].length)).join(' | ').slice(0, 900));
 
 // --- byl: the tails of the worker's lines
@@ -107,12 +115,13 @@ for (const l of worker.filter(l => /egress-stream .* cancelled \(/.test(l))) {
 const inWindow = without.filter(x => x.start >= windowStart + 1000);
 say('=== cancelled streams: with a head line of the same start ' + withHead + ' | without one ' + without.length + ' (of them begun inside the window: ' + inWindow.length + ')');
 say('--- the cancelled lines without a head: begun inside the window, time | stream lasted ms | the request line that follows');
-for (const x of inWindow.slice(-40)) { const i = worker.indexOf(x.l); say('  ' + hms(x.l) + ' | ' + x.ms + ' | ' + (worker[i + 1] || '').replace(/^\S+ /, '').slice(0, 80)); }
+for (const x of inWindow.slice(-40)) { const i = worker.indexOf(x.l); say('  ' + hms(x.l) + ' | ' + x.ms + ' | ' + cut((worker[i + 1] || '').replace(/^\S+ /, ''), 0, 80)); }
 say('--- the cancelled lines without a head: ms min / median / max ' + (() => { const a = without.map(x => x.ms).sort((p, q) => p - q); return a.length ? a[0] + ' / ' + a[Math.floor(a.length / 2)] + ' / ' + a[a.length - 1] : '-'; })());
 show('WORKER egress-stream lines that are neither 200-head, end nor cancelled', streams.filter(l => !/ -> 200| end \(| cancelled/.test(l)), 10, 260);
 show('WORKER request POST /egress answers that are not 200', worker.filter(l => /request POST \/egress -> (?!200)/.test(l)), 10, 240);
 
 // --- the app: the lines of the batches and the rest
+// The slice here is never printed: the tail is 0, and show() returns before its rows.
 show('APP whole retries by reason (shapes)', app.filter(l => /整体重试(成功|不需要)? \(原因:/.test(l)).map(l => l.slice(0, 60)), 0, 60);
 const reasons = {};
 for (const l of app.filter(l => /整体重试(成功|不需要)? \(原因:/.test(l))) { const m = /整体重试(成功|不需要)? \(原因: ([a-z_]+)/.exec(l); const k = (m ? m[2] : '?') + (m && m[1] ? ' (' + m[1] + ')' : ''); reasons[k] = (reasons[k] || 0) + 1; }

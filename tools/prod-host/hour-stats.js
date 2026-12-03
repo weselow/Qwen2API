@@ -4,6 +4,10 @@
 // machine: the numbers of a window, from saved logs of both containers. Reads only.
 // Changed in the repository after a reading review (Qwen2API-skb): where the raw file of a side is
 // not in the directory, its masked copy is read — what fetch-logs.sh keeps.
+// Since Qwen2API-1g4 (2026-12-03): every cut of a line of text is by code points — an emoji is one
+// sign, not two code units, as `slice` counts; what is cut, and how many signs are kept, is as it
+// was. The cuts of a timestamp, of a time and of an hour are ASCII by construction and stay as they
+// were, a comment of one line above each.
 
 // Usage: node hour-stats.js <log dir> [since ISO] [until ISO]
 // Числа живого часа по сохранённым логам (worker.log, app.log): только строки с отметкой времени в окне.
@@ -16,6 +20,7 @@ const since = SINCE ? Date.parse(SINCE) : -Infinity;
 const until = UNTIL ? Date.parse(UNTIL) : Infinity;
 const p2 = n => String(n).padStart(2, '0');
 const hms = d => p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds());
+// The cuts of a timestamp — ASCII by construction, at the start of every line of its side — stay by code units.
 const tOfWorker = l => (/^\d{4}-\d\d-\d\dT/.test(l) ? Date.parse(l.slice(0, 24)) : NaN);
 const tOfApp = l => (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /.test(l) ? Date.parse(l.slice(0, 10) + 'T' + l.slice(11, 19) + 'Z') : NaN);
 // The raw file of a side, or — where fetch-logs.sh removed it — the masked copy it keeps.
@@ -27,6 +32,9 @@ const count = (arr, re) => arr.filter(x => re.test(x.l)).length;
 const times = arr => arr.map(x => hms(new Date(x.t))).join(' ');
 const norm = s => s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<account>')
   .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '<id>').replace(/"qwen[^"]*"/g, '"<model>"').replace(/\d+(\.\d+)?/g, 'N');
+// A cut of a text by code points, as `slice` reads it — the definition ctx.js, count.js and
+// window-look.js carry too (Qwen2API-1g4): a sign above U+FFFF is one sign, not two code units.
+const cut = (text, from, to) => Array.from(text).slice(from, to).join('');
 const tally = (arr, keyOf) => { const c = new Map(); for (const x of arr) { const k = keyOf(x); c.set(k, (c.get(k) || 0) + 1); } return [...c.entries()].sort((a, b) => b[1] - a[1]); };
 const show = title => { console.log('\n== ' + title); };
 const span = arr => (arr.length ? hms(new Date(arr[0].t)) + ' .. ' + hms(new Date(arr[arr.length - 1].t)) : '-');
@@ -43,13 +51,15 @@ console.log('token-refresh ok: ' + okR.length + ' | ms: median ' + q(okMs, 0.5) 
 console.log('  minutes left as the worker saw them: ' + JSON.stringify(tally(okR, x => (/(\d+) min left/.exec(x.l) || [0, '?'])[1] + ' min')));
 console.log('  times: ' + times(okR));
 console.log('token-refresh failed: ' + failR.length);
+// From the ASCII marker `token-refresh failed` to the end of the line — a strip at a marker, not a cut by width.
 for (const [k, n] of tally(failR, x => (/\(([^)]*)\)/.exec(x.l.slice(x.l.indexOf('token-refresh failed'))) || [0, '?'])[1].replace(/\d+ ms$/, 'N ms'))) console.log('  ' + n + ' × (' + k + ')');
 if (failR.length) console.log('  times: ' + times(failR));
-for (const x of okR.concat(failR)) console.log('    ' + x.l.slice(11, 150));
+for (const x of okR.concat(failR)) console.log('    ' + cut(x.l, 11, 150));
 // вызовы по страницам: «(k/M pages)» в строках egress; после каждой строки обновления — ближайший вызов (5 с)
 const perPage = new Map();
 for (const x of W) {
   const m = /\((\d+)\/(\d+) pages/.exec(x.l);
+  // The timestamp dropped (25 ASCII code units) for a test of what follows — nothing of it is printed.
   if (!m || !/^(egress|egress-stream) /.test(x.l.slice(25))) continue;
   const k = m[1];
   if (!perPage.has(k)) perPage.set(k, { n: 0, first: x.t, last: x.t });
@@ -59,9 +69,9 @@ console.log('lines per page: ' + [...perPage.entries()].map(([k, p]) => `page ${
 for (const r of okR) {
   let next = 'no call within 5 s';
   for (let i = W.indexOf(r) + 1; i < W.length && W[i].t - r.t <= 5000; i++) {
-    if (/^egress \//.test(W[i].l.slice(25))) { next = '+' + (W[i].t - r.t) + ' ms ' + W[i].l.slice(25, 110); break; }
+    if (/^egress \//.test(W[i].l.slice(25))) { next = '+' + (W[i].t - r.t) + ' ms ' + cut(W[i].l, 25, 110); break; }
   }
-  console.log('  after ' + hms(new Date(r.t)) + ' ' + r.l.slice(25, 90) + ' -> ' + next);
+  console.log('  after ' + hms(new Date(r.t)) + ' ' + cut(r.l, 25, 90) + ' -> ' + next);
 }
 const unauth = W.filter(x => /— code unauthorized/.test(x.l));
 const kind = x => (/egress (\/\S+)/.exec(x.l) || [0, '?'])[1];
@@ -77,7 +87,7 @@ for (const u of unauth) {
   cls.set(prev, (cls.get(prev) || 0) + 1);
 }
 console.log('  what preceded each refusal (10 s): ' + JSON.stringify([...cls.entries()]));
-for (const u of unauth) console.log('    ' + hms(new Date(u.t)) + ' ' + u.l.slice(25, 130));
+for (const u of unauth) console.log('    ' + hms(new Date(u.t)) + ' ' + cut(u.l, 25, 130));
 const forced = W.filter(x => /renew ok \(forced\)/.test(x.l));
 console.log('renew ok (forced): ' + forced.length + (forced.length ? ' | times: ' + times(forced) : ''));
 const renewReq = W.filter(x => /request POST \/renew -> (\d+)/.test(x.l));
@@ -108,10 +118,11 @@ const headMs = heads.filter(x => /-> 200 \(/.test(x.l)).map(x => +(/\((\d+) ms/.
 console.log('time to head of the 200s (ms): median ' + q(headMs, 0.5) + ', p90 ' + q(headMs, 0.9) + ', max ' + (headMs.length ? Math.max(...headMs) : '-') + '; over 20 s: ' + headMs.filter(x => x > 20000).length);
 const other = W.filter(x => !/request POST|egress |egress-stream |token-refresh|renew ok|resident-|session acquired|silent-renew|page-load|listening/.test(x.l));
 console.log('other worker lines: ' + other.length);
-for (const [k, n] of tally(other, x => norm(x.l.slice(25)).slice(0, 100)).slice(0, 12)) console.log('  ' + n + ' × ' + k);
+for (const [k, n] of tally(other, x => cut(norm(x.l.slice(25)), 0, 100)).slice(0, 12)) console.log('  ' + n + ' × ' + k);
 
 show('APP — requests and answers');
 const reqs = A.filter(x => /发送聊天请求/.test(x.l));
+// The hour «HH:0» of an app line's timestamp — ASCII by construction — stays by code units.
 console.log('requests (发送聊天请求): ' + reqs.length + ' | per 10 min: ' + JSON.stringify(tally(reqs, x => x.l.slice(11, 15) + '0')));
 console.log('usage lines (usage source=): ' + count(A, /usage source=/) + ' ' + JSON.stringify(tally(A.filter(x => /usage source=/.test(x.l)), x => (/usage source=(\S+)/.exec(x.l) || [0, '?'])[1])));
 console.log('image/video requests (发送图片视频请求): ' + count(A, /发送图片视频请求/) + ' | file uploads done (文件上传到OSS成功): ' + count(A, /文件上传到OSS成功/));
@@ -216,9 +227,11 @@ const errs = A.filter(x => /\[ERROR\]/.test(x.l));
 const warns = A.filter(x => /\[WARN\]/.test(x.l));
 console.log('ERROR lines: ' + errs.length + ' | WARN lines: ' + warns.length);
 console.log('ERROR by shape:');
-for (const [k, n] of tally(errs, x => norm(x.l.slice(21)).slice(0, 110))) console.log('  ' + n + ' × ' + k);
+// The shapes of the app's ERROR and WARN lines: the timestamp dropped (the logger's bracket with it — ASCII),
+// then the first 110 signs of what stands after it.
+for (const [k, n] of tally(errs, x => cut(norm(x.l.slice(21)), 0, 110))) console.log('  ' + n + ' × ' + k);
 console.log('WARN by shape:');
-for (const [k, n] of tally(warns, x => norm(x.l.slice(21)).slice(0, 110)).slice(0, 14)) console.log('  ' + n + ' × ' + k);
+for (const [k, n] of tally(warns, x => cut(norm(x.l.slice(21)), 0, 110)).slice(0, 14)) console.log('  ' + n + ' × ' + k);
 const failed = A.filter(x => /Qwen chat creation failed: category=(\S+), status=(\d+)/.test(x.l));
 console.log('chat creation failed: ' + failed.length + ' ' + JSON.stringify(tally(failed, x => (/category=(\S+), status=(\d+)/.exec(x.l) || [0, '?'])[0])));
 console.log('  chat failed lines (聊天处理错误): ' + count(A, /❌ 聊天处理错误/) + ' | non-stream failed (非流式聊天处理错误): ' + count(A, /❌ 非流式聊天处理错误/) + ' | request failed (发送聊天请求失败): ' + count(A, /❌ 发送聊天请求失败/));
