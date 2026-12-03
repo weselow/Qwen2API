@@ -31,6 +31,10 @@
  * pageRefreshToken) — and what the log quotes of a whole answer that qwen.ai
  * refused (answerNote). Since Qwen2API-qic (2026-11-28) what it quotes of a
  * stream that was refused the same way (streamRefusal).
+ *
+ * Since Qwen2API-wuw (2026-12-03) what the log quotes of a text is cut by
+ * code points (cut, below): a sign above U+FFFF is one sign, not two code
+ * units, and half of one printed as U+FFFD.
  */
 
 const crypto = require('node:crypto')
@@ -548,6 +552,8 @@ function pageTokenState() {
  *   'page_error'. `tookMs` always. The token is never in it.
  */
 function pageRefreshToken({ url, timeoutMs, sourceId, requestId }) {
+    // The module's cut, by its line: this function runs in the page as its source, and reads nothing of the module.
+    const cut = (text, from, to) => Array.from(from >= 0 && to >= 0 ? text.slice(0, 2 * to) : text).slice(from, to).join('')
     return new Promise(resolve => {
         const started = Date.now()
         let settled = false
@@ -641,7 +647,7 @@ function pageRefreshToken({ url, timeoutMs, sourceId, requestId }) {
             const said = data && typeof data === 'object' ? (data.details || data.message) : null
             end({
                 ok: false, status, code, reason: 'refused',
-                ...(said || payload?.message ? { message: String(said || payload.message).slice(0, 200) } : {})
+                ...(said || payload?.message ? { message: cut(String(said || payload.message), 0, 200) } : {})
             })
         })
         xhr.addEventListener('error', () => end({ ok: false, status: 0, code: null, reason: 'network_error' }))
@@ -723,14 +729,24 @@ const MASKED_BODY_CHARS = 64 * 1024
 const QUOTED_BODY_CHARS = 300
 const QUOTED_HEADERS = 12
 
+// A cut of a text by code points (Qwen2API-wuw; the tools of tools/prod-host cut so since Qwen2API-1g4, the
+// shell scripts since Qwen2API-fsp): `slice` counts code units, a sign above U+FFFF is two of them, and half
+// of one prints as U+FFFD — in the line itself, before any tool reads it. What is cut, and how many signs are
+// kept, is as it was. Only what the cut can keep is read — the first `to` signs lie within `2 * to` code
+// units —, for the body of an answer may be megabytes: Array.from over all of 8 MiB of two-byte signs took
+// 0.9 s on Node 20, over the window of the cut (128 Ki code units) 3 ms, and the cut by code units 45 µs
+// (2026-12-03, the gate image). The same line is in pageRefreshToken, which runs in the page as its source
+// and reads nothing of this module, and in src/utils/signin-worker-client.js.
+const cut = (text, from, to) => Array.from(from >= 0 && to >= 0 ? text.slice(0, 2 * to) : text).slice(from, to).join('')
+
 /** The value on one line of log: control characters, line separators and direction marks become spaces; nothing longer than `max`. */
-const quoted = (value, max) => String(value ?? '')
+const quoted = (value, max) => cut(String(value ?? '')
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, ' ')
-    .trim().slice(0, max)
+    .trim(), 0, max)
 
 /** The start of a body as a log line may show it: a credential, or what is named one, is not qwen.ai's message. */
-const masked = text => String(text ?? '').slice(0, MASKED_BODY_CHARS)
+const masked = text => cut(String(text ?? ''), 0, MASKED_BODY_CHARS)
     .replace(NAMED_SECRET, '$1"<credential>"')
     .replace(PAIRED_SECRET, '$1<credential>')
     .replace(CREDENTIAL, '<credential>')
