@@ -535,12 +535,19 @@ test('Qwen2API-nch: no load waits for its turn longer than loadMaxWaitMs — one
   // The gap after the first load is a minute or two; the limit is a third of a second.
   const { post, dataDir } = await start(t, { signer, loadMinIntervalMs: 60000, loadMaxWaitMs: 400 })
   for (const email of ['first@example.invalid', 'second@example.invalid']) withProfile(dataDir, email)
-  const answers = await Promise.all(['first@example.invalid', 'second@example.invalid'].map(email => renewal(post, email)))
-  assert.deepEqual(answers.map(response => response.status), [200, 200])
+  // The second load is asked for once the first has answered, and so reaches the queue after the first
+  // load began: the limit it is held to is counted from its own arrival there. Asked for together, the
+  // two reach the queue within a millisecond of each other, and the first load begins when the timer of
+  // a quiet queue's first turn wakes — on Windows 0.2–16 ms after it was armed, the tick of its clock —
+  // and that much comes off the reading below (Qwen2API-b02: 388 and 389 ms read, where 5 was allowed).
+  assert.equal((await renewal(post, 'first@example.invalid')).status, 200)
+  assert.equal((await renewal(post, 'second@example.invalid')).status, 200)
   const starts = signer.calls.filter(call => call.op === 'renew').map(call => call.at).sort((a, b) => a - b)
   assert.equal(starts.length, 2)
-  // Never before the limit (timers do not fire early), and long before the gap would have let it.
-  assert.ok(starts[1] - starts[0] >= 400 - SLOP, `${starts[1] - starts[0]}ms until the second load`)
+  // At the limit: not before it, and by nothing allowed — the queue hands out no turn before its time
+  // by the wall clock (Qwen2API-1ja), and the second's time is its own arrival and the limit. And long
+  // before the gap would have let it.
+  assert.ok(starts[1] - starts[0] >= 400, `${starts[1] - starts[0]}ms until the second load`)
   assert.ok(starts[1] - starts[0] < 5000, `${starts[1] - starts[0]}ms until the second load`)
 })
 
