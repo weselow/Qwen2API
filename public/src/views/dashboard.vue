@@ -1,7 +1,11 @@
 <template>
   <div class="dashboard-scroll w-100vw h-100vh p-4 overflow-y-auto">
     <div class="container mx-auto">
-      <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 px-4 space-y-4 md:space-y-0 pt-5">
+      <!-- From md on, the title and the block of buttons share a line only when both fit at their natural
+           width; otherwise the block goes under the title, whole. Squeezed side by side, the block cut
+           its own language switcher and the title broke inside the name. gap, not space-y: the block
+           on a line of its own needs the same distance from the title as on a phone -->
+      <div class="flex flex-col md:flex-row md:flex-wrap justify-between items-start md:items-center gap-y-4 mb-6 px-4 pt-5">
         <h1 class="text-4xl font-bold">{{ t('dash.title') }} <span class="text-gray-500 text-sm">by 兜豆子</span></h1>
         <div class="flex flex-col md:flex-row md:items-center w-full md:w-auto gap-3">
           <!-- The buttons wrap where there is no room for them all: two rows on a desktop, one per row on a phone -->
@@ -65,7 +69,9 @@
             {{ t('dash.chat') }}
           </router-link>
           </div>
-          <LangSwitcher class="self-center md:self-auto" />
+          <!-- shrink-0: the block is often narrower than its buttons in a row. They wrap; the switcher
+               must keep its width — it is overflow-hidden, and what it gives up it clips -->
+          <LangSwitcher class="self-center md:self-auto shrink-0" />
         </div>
       </div>
 

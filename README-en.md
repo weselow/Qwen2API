@@ -343,106 +343,54 @@ DATA_SAVE_MODE=none
 
 ## 📁 Project Structure
 
+These are the key paths, not the complete list of files. What the block covers, and why:
+
+- the whole top level of the repository, except the dot-prefixed entries (`.github/`, `.env.example`, etc.);
+- inside the directories — the entry points, the subdirectories and their role. Individual files are not listed: in `src/utils/`, `tests/`, `tools/` there are dozens of them, they change often, and a list in a README goes stale before it is maintained;
+- what appears only at build time or at run time (`public/dist/`, `data/data.json`, `caches/`, `logs/`) is not part of the repository and is not shown here.
+
+The complete and always current list of files is `git ls-files`.
+
 ```
 Qwen2API/
-├── README.md
-├── README-en.md
+├── src/                             # Backend: the API server on Express — runs on Bun, stays compatible with Node
+│   ├── server.js                    # Entry point
+│   ├── config/                      # Configuration: environment variables, API keys
+│   ├── routes/                      # HTTP routes of the API
+│   ├── controllers/                 # Request handling: chat, CLI chat, images and video, models, Anthropic
+│   ├── middlewares/                 # Authorization, chat middleware, file upload
+│   ├── models/                      # Model name mapping
+│   └── utils/                       # The rest of the backend's logic: accounts and their rotation, sessions, the agent mode, the transport to the upstream, logging
+├── public/                          # Panel — the web interface (Vue 3, Vite, Tailwind CSS); the build lands in public/dist/
+│   ├── src/                         # Source code of the panel
+│   │   ├── main.js                  # Entry point of the panel
+│   │   ├── views/                   # Pages of the panel, one .vue file per page
+│   │   ├── components/              # Components of the panel: the language switcher, the statistics charts
+│   │   ├── locales/                 # Interface languages: en, ru, zh
+│   │   └── routes/                  # Routes of the panel and the API key check
+│   ├── index.html                   # Entry page
+│   ├── public/                      # Static files of the panel (favicon.svg)
+│   └── package.json                 # Dependencies of the panel — installed separately: bun install --cwd public
+├── signin-worker/                   # Account sign-in service — a package of its own with its own image (docs/signin-worker.md)
+│   ├── server.js                    # Entry point
+│   ├── lib/                         # The service's logic
+│   └── Dockerfile                   # The service's image: Node 20, Playwright, headless Chromium
+├── docker/                          # Dockerfile — the server image; docker-compose.yml — the base compose file, docker-compose.*.yml — its variants (redis, dev, dns, prod, signin, etc.); *.env.example — samples of the variables for them
+├── scripts/                         # fingerprint-injector.js — browser fingerprint injection
+├── data/                            # data_template.json — a sample of the account data file
+├── tests/                           # The test suite (node:test); the run — npm test, the gate tools/test-gate.js
+├── tools/                           # Tooling: the test gate (gate-image/), the mutator (mutate.js), the binary and release build, the production host scripts (prod-host/), diagnostics
+├── docs/                            # Designs, runbooks and the work log (worklog/); images/ — the screenshots for the README
+├── package.json                     # Dependencies and scripts of the backend
 ├── bun.lock                         # Bun dependency lockfile
-├── package.json
-│
-├── docker/                          # Docker configuration directory
-│   ├── Dockerfile
-│   ├── docker-compose.yml
-│   └── docker-compose-redis.yml
-│
-├── caches/                          # Cache file directory
-├── data/                            # Data file directory
-│   ├── data.json
-│   └── data_template.json
-├── scripts/                         # Script directory
-│   └── fingerprint-injector.js      # Browser fingerprint injection script
-│
-├── src/                             # Backend source code directory
-│   ├── server.js                    # Main server file
-│   ├── config/
-│   │   └── index.js                 # Configuration file
-│   ├── controllers/                 # Controllers directory
-│   │   ├── chat.js                  # Chat controller
-│   │   ├── chat.image.video.js      # Image/video generation controller
-│   │   ├── cli.chat.js              # CLI chat controller
-│   │   └── models.js                # Models controller
-│   ├── middlewares/                 # Middlewares directory
-│   │   ├── authorization.js         # Authorization middleware
-│   │   └── chat-middleware.js       # Chat middleware
-│   ├── models/                      # Models directory
-│   │   └── models-map.js            # Model mapping configuration
-│   ├── routes/                      # Routes directory
-│   │   ├── accounts.js              # Account routes
-│   │   ├── chat.js                  # Chat routes
-│   │   ├── cli.chat.js              # CLI chat routes
-│   │   ├── models.js                # Model routes
-│   │   ├── settings.js              # Settings routes
-│   │   └── verify.js                # Verification routes
-│   └── utils/                       # Utility functions directory
-│       ├── account-rotator.js       # Account rotator
-│       ├── account.js               # Account management
-│       ├── chat-helpers.js          # Chat helper functions
-│       ├── cli.manager.js           # CLI manager
-│       ├── cookie-generator.js      # Cookie generator
-│       ├── data-persistence.js      # Data persistence
-│       ├── fingerprint.js           # Browser fingerprint generation
-│       ├── img-caches.js            # Image cache
-│       ├── logger.js                # Logging utility
-│       ├── precise-tokenizer.js     # Precise tokenizer
-│       ├── proxy-helper.js          # Proxy helper functions
-│       ├── redis.js                 # Redis connection
-│       ├── request.js               # HTTP request wrapper
-│       ├── setting.js               # Setting management
-│       ├── ssxmod-manager.js        # Ssxmod parameter management
-│       ├── token-manager.js         # Token manager
-│       ├── tools.js                 # Tool calling processing
-│       └── upload.js                # File upload
-│
-└── public/                          # Frontend project directory
-    ├── dist/                        # Compiled frontend files
-    │   ├── assets/                  # Static resources
-    │   ├── favicon.svg
-    │   └── index.html
-    ├── src/                         # Frontend source code
-    │   ├── App.vue                  # Main application component
-    │   ├── main.js                  # Entry file
-    │   ├── style.css                # Global styles
-    │   ├── assets/                  # Static resources
-    │   │   └── background.mp4
-    │   ├── components/              # Components directory
-    │   │   ├── LangSwitcher.vue     # Language switcher
-    │   │   ├── StatsAccountCard.vue # Statistics page: account card
-    │   │   ├── StatsBarChart.vue    # Statistics page: bar chart
-    │   │   ├── StatsTotals.vue      # Statistics page: totals panel
-    │   │   └── SvgSparkline.vue     # SVG sparkline
-    │   ├── locales/                 # Interface languages
-    │   │   ├── en.json              # English
-    │   │   ├── ru.json              # Russian
-    │   │   └── zh.json              # Chinese
-    │   ├── routes/                  # Route configuration
-    │   │   └── index.js
-    │   ├── utils/                   # Utility functions directory
-    │   │   └── format.js            # Compact number formatting (415575 → 415k)
-    │   └── views/                   # Page components
-    │       ├── auth.vue             # Authentication page
-    │       ├── dashboard.vue        # Dashboard page
-    │       ├── settings.vue         # Settings page
-    │       ├── statistics.vue       # Statistics page
-    │       ├── clients.vue          # Clients by API key (the client addresses of every API key)
-    │       └── chat.vue             # ChatCompletion API test page
-    ├── package.json                 # Frontend dependency configuration
-    ├── bun.lock                     # Bun dependency lockfile
-    ├── index.html                   # Frontend entry HTML
-    ├── postcss.config.js            # PostCSS configuration
-    ├── tailwind.config.js           # TailwindCSS configuration
-    ├── vite.config.js               # Vite build configuration
-    └── public/                      # Public static resources
-        └── favicon.svg
+├── docker-compose.local.yml         # The fork's local setup: the new code against the old one
+├── eslint.config.mjs                # ESLint configuration
+├── vercel.json                      # Vercel build and deployment
+├── AGENTS.md                        # Instructions for agents: the bd tracker, the test gate, the mutator, the session close
+├── CLAUDE.md                        # The fork's notes: overview, stack, deployment, working rules
+├── README.md                        # README in Chinese
+├── README-en.md                     # README in English
+└── README-ru.md                     # README in Russian
 ```
 
 ## 📖 API Documentation
