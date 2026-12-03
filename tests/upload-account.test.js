@@ -659,3 +659,109 @@ describe('/v1/chat/completions: a picture, and the agent’s failover in a turn 
     })
   }
 })
+
+// Since Qwen2API-0rc (2026-12-02): the correcting rounds of /v1/messages — a round the turn gate refuses (an answer with
+// nothing but reasoning here) is made once more, with a hint — named no account: the rotator took another. For a request
+// whose pictures were uploaded from an account's page no other account can serve it (Qwen2API-fjk): the resend carries the
+// link of the first account's store, and another account is not told to look there — the model would have answered without
+// seeing them, and nothing would have said so. The twin of Qwen2API-q9r on this road: that one closed the empty-output
+// compensation of /v1/chat/completions, and Qwen2API-m2o stopped only the stream's failover before any block is shown for a
+// bound request — a round refused by the gate is no failure of the account, and was made on another all the same.
+// The correcting round names the account of the upload now, with a stream and without — the one the request is on when the
+// round is asked for, which after the upload switch (Qwen2API-h4n) is the other account's (tests/upload-switch.test.js,
+// "... after the switch the request is the second account's"). A request that uploaded nothing is sent as before — the
+// control of each case.
+describe('/v1/messages: a picture, and the correcting rounds', () => {
+  const frame = payload => `data: ${JSON.stringify(payload)}\n\n`
+  const answerFrame = content => frame({ choices: [{ delta: { phase: 'answer', content, status: null }, finish_reason: null }] })
+  const stopFrame = () => frame({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+  // An answer that is reasoning alone, ended with `stop`: no visible answer and no call — the gate asks for the round again.
+  const reasoning = () => [
+    frame({ choices: [{ delta: { phase: 'think', content: 'Let me look at it.', status: null }, finish_reason: null }] }),
+    stopFrame(), 'data: [DONE]\n\n'
+  ]
+  // The call the gate accepts, in the form the hint teaches (utils/agent-turn.js#TOOL_CALL_OPEN).
+  const call = () => [answerFrame('[TOOL CALL]{"name":"get_time","arguments":{}}[END TOOL CALL]'), stopFrame(), 'data: [DONE]\n\n']
+  const streamOf = chunks => {
+    async function* gen() { for (const chunk of chunks) yield Buffer.from(chunk) }
+    const stream = gen()
+    stream.on = () => stream
+    return stream
+  }
+  const TOOLS = [{ name: 'get_time', description: 'What time is it?', input_schema: { type: 'object', properties: {} } }]
+  const question = 'What is on it, and what time is it?'
+  const withPicture = stream => ({ model: MODEL, max_tokens: 64, stream, tools: TOOLS, messages: [{ role: 'user', content: [
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from('anthropic picture').toString('base64') } },
+    { type: 'text', text: question }
+  ] }] })
+  const textOnly = stream => ({ model: MODEL, max_tokens: 64, stream, tools: TOOLS, messages: [{ role: 'user', content: question }] })
+  // The accounts the stand-in answered from, by call.
+  let served
+  /**
+   * The first answer is reasoning alone; every next one is the call. Answered from the account the send names — or, when it
+   * names none, from the one the rotator hands it for the body's model, as sendChatRequest does (utils/request.js).
+   */
+  const reasoningFirst = () => {
+    served = []
+    responder = async (body, options) => {
+      const account = options.currentAccount || accountManager.getAccount(options.excludeEmails || [], body.model || null)
+      served.push(account)
+      return { status: true, currentAccount: account, response: streamOf(sent.length === 1 ? reasoning() : call()) }
+    }
+  }
+  const eventsOf = output => String(output).split('\n\n')
+    .map(block => {
+      const event = /(?:^|\n)event: (.+)/.exec(block)
+      const data = /(?:^|\n)data: (.+)/.exec(block)
+      if (!event || !data) return null
+      try { return { event: event[1].trim(), data: JSON.parse(data[1]) } } catch (_) { return null }
+    })
+    .filter(Boolean)
+  /** What reached the client of the call, and that the road ended without an error. */
+  const deliveredCall = (stream, res) => {
+    if (stream) {
+      const events = eventsOf(res.output)
+      const block = events.find(item => item.event === 'content_block_start' && item.data.content_block?.type === 'tool_use')
+      assert.ok(block, `a tool_use block:\n${res.output}`)
+      assert.equal(block.data.content_block.name, 'get_time')
+      assert.equal(events.some(item => item.event === 'error'), false, res.output)
+      assert.ok(events.some(item => item.event === 'message_stop'), res.output)
+    } else {
+      assert.equal(res.statusCode, 200, res.output)
+      const block = (res.body.content || []).find(item => item.type === 'tool_use')
+      assert.ok(block, `a tool_use block: ${res.output}`)
+      assert.equal(block.name, 'get_time')
+      assert.equal(res.body.stop_reason, 'tool_use')
+    }
+  }
+  for (const [what, stream] of [['with a stream', true], ['without a stream', false]]) {
+    it(`${what}: sent again on the account of the upload — the one account whose answer can see the pictures`, async () => {
+      reasoningFirst()
+      const res = bunResponse()
+      await handleAnthropicMessages(liveRequest({ body: withPicture(stream) }), res)
+
+      assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
+      assert.equal(sent.length, 2, 'the correcting round was made')
+      assert.equal(sent[0].options.currentAccount, FIRST)
+      assert.equal(sent[1].options.currentAccount, FIRST, 'the correcting round names the account of the upload')
+      // The round is asked with the link of the first account's store, and with the hint of the empty answer.
+      assert.deepEqual([...new Set(JSON.stringify(sent[1].body).match(/https:\/\/files\.example\.invalid\/\d+\.png/g))], ['https://files.example.invalid/1.png'])
+      assert.match(JSON.stringify(sent[1].body), /no visible final answer/)
+      assert.deepEqual(served, [FIRST, FIRST])
+      deliveredCall(stream, res)
+    })
+
+    it(`${what}, on a request that uploaded nothing: sent again on another account, as before`, async () => {
+      reasoningFirst()
+      const res = bunResponse()
+      await handleAnthropicMessages(liveRequest({ body: textOnly(stream) }), res)
+
+      assert.deepEqual(uploads, [])
+      assert.equal(sent.length, 2, 'the correcting round was made')
+      assert.equal('currentAccount' in sent[0].options, false)
+      assert.equal('currentAccount' in sent[1].options, false, 'the resend lets the rotator take the account')
+      assert.deepEqual(served, [FIRST, SECOND])
+      deliveredCall(stream, res)
+    })
+  }
+})

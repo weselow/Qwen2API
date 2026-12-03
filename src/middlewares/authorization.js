@@ -1,5 +1,6 @@
 const config = require('../config')
 const rateLimit = require('express-rate-limit')
+const { recordKeyClient, recordRejectedKey } = require('../utils/key-clients')
 
 const normalizeApiKey = providedKey => providedKey.startsWith('Bearer ') ? providedKey.slice(7) : providedKey
 
@@ -38,6 +39,8 @@ const apiKeyVerify = (req, res, next) => {
     const isAnthropicClient = !!(
       req.headers['x-api-key'] || req.path?.startsWith('/v1/messages')
     )
+    // The address is counted among the rejected (Qwen2API-34s); the key itself is not kept.
+    recordRejectedKey(req)
     if (isAnthropicClient) {
       return res.status(401).json({
         type: 'error',
@@ -50,6 +53,8 @@ const apiKeyVerify = (req, res, next) => {
   // 将权限信息附加到请求对象
   req.isAdmin = isAdmin
   req.apiKey = normalizeApiKey(apiKey)
+  // Counted once however many times this key is checked on the way of one request.
+  recordKeyClient(req, req.apiKey)
   next()
 }
 
@@ -61,11 +66,15 @@ const adminKeyVerify = (req, res, next) => {
   const { isValid, isAdmin } = validateApiKey(apiKey)
 
   if (!isValid || !isAdmin) {
+    // A wrong key is one of the rejected; a regular key is refused here but stays a client of its own key.
+    if (isValid) recordKeyClient(req, normalizeApiKey(apiKey))
+    else recordRejectedKey(req)
     return res.status(403).json({ error: 'Admin access required' })
   }
 
   req.isAdmin = isAdmin
   req.apiKey = normalizeApiKey(apiKey)
+  recordKeyClient(req, req.apiKey)
   next()
 }
 
@@ -110,5 +119,6 @@ module.exports = {
   apiKeyVerify,
   adminKeyVerify,
   validateApiKey,
+  normalizeApiKey,
   registerHeavyEndpointLimit
 }

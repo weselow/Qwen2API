@@ -50,10 +50,13 @@ const tokenWith = label => 'eyJhbGciOiJub25lIn0.' + Buffer.from(JSON.stringify({
 const cookie = (name, value, domain = 'chat.qwen.ai') => ({ name, value, domain, path: '/', secure: true })
 
 // Poll until the condition holds: the app's renewals may run in the background.
-async function until(condition, timeoutMs = 5000) {
+// `what` names the wait in the error. The timeout is a number, and only a number:
+// a message in its place once made an endless wait, since a broken deadline never passes.
+async function until(condition, timeoutMs = 5000, what = 'condition') {
+    if (typeof timeoutMs !== 'number') throw new TypeError(`until(condition, timeoutMs, what): the second argument is the timeout in ms, got ${typeof timeoutMs}`)
     const deadline = Date.now() + timeoutMs
     while (!(await condition())) {
-        if (Date.now() > deadline) throw new Error('condition not met in time')
+        if (Date.now() > deadline) throw new Error(`${what} not met in ${timeoutMs} ms`)
         await new Promise(resolve => setTimeout(resolve, 10))
     }
 }
@@ -1850,7 +1853,7 @@ test('the client going away while the worker has answered nothing of the complet
         : (res, req) => { taking = { res, req }; stream.watch(res, req) })
     const req = leavingRequest()
     const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
-    await until(() => taking !== null, 'the call reached the worker')
+    await until(() => taking !== null, 5000, 'the call reached the worker')
 
     req.leave()
 
@@ -1876,7 +1879,7 @@ test('the client going away while qwen.ai’s head is waited for: the relay is h
     scripted(stream)
     const req = leavingRequest()
     const sending = sendChatRequest(BODY, { currentAccount: account, client: watchClient(req, ASKING) }).catch(error => error)
-    await until(() => opened, 'the relay is open')
+    await until(() => opened, 5000, 'the relay is open')
     // The app has the worker's answer under way and waits for its first event.
     await new Promise(resolve => setTimeout(resolve, 50))
     assert.equal(completionsCalls().length, 1)
@@ -5094,6 +5097,50 @@ test('Qwen2API-jk9: on a direct transport too — an answer whose connection wen
     assert.deepEqual(lines, retried('network_error, ECONNRESET'))
     assert.equal(chatsNew().length, 2)
     assert.equal(direct.length, 2)
+})
+
+test('Qwen2API-6qx: /v1/messages, with a stream, on a direct transport: a break before the first block is the handler\'s own failover — one round — and the whole retry is not one more', { timeout: 15000 }, async () => {
+    // Through the egress a relay that dies before its first frame never reaches the handler: the request module asks
+    // the call again itself, and the first frame of an answer begins the message. On a direct transport the
+    // connection can go before any frame, and the handler mends it with a failover of its own — one round, another
+    // send (anthropic.js#handleAnthropicStream). That round is the request's second send, and no third follows:
+    // however it ends, the failure is let out with the stream begun, and the whole retry takes only a stream that
+    // said nothing to its client — it is neither begun nor spoken of.
+    // Plain axios for completions, answered by the test; chats/new still through the page. Each answer a factory
+    // giving an axios-shaped response: a stream is made once.
+    const goes = () => ({
+        status: 200, headers: {},
+        // The connection goes before any frame: the stream fails on its first read.
+        data: new Readable({ read() { this.destroy(Object.assign(new Error('other side closed'), { code: 'ECONNRESET' })) } })
+    })
+    const wholeAgain = () => ({ status: 200, headers: {}, data: Readable.from([said('pong'), CLOSED, DONE]) })
+    // How the failover's round ends: its answer dies the same way; its head is refused. A whole answer stands behind
+    // each, for the third request the whole retry would make if the handler's round were multiplied by it.
+    const endings = [
+        ['its answer dies the same way', goes],
+        ['its head is refused', () => ({ status: 502, headers: {}, data: 'scripted 502' })]
+    ]
+    for (const [ending, answer] of endings) {
+        const account = afresh({ pause: async () => {} })
+        config.completionsTransport = 'axios'
+        // The direct calls are counted from here: the file's before-hook clears them per test, not per ending.
+        const directBefore = direct.length
+        const answers = [goes, answer, wholeAgain]
+        const creations = [ACCEPTED(), ACCEPTED(), ACCEPTED()]
+        directReply = async () => answers.shift()()
+        worker.script.egress = () => creations.shift()
+
+        const res = response()
+        const lines = await withAccount(account, () => withRetryLines(() => within(SURFACES[1].ask(account, true, res), DEADLINE, 'the request ending')))
+
+        assert.deepEqual(lines, [], `${ending}: nothing is said of the whole retry; ${seen()}`)
+        assert.equal(chatsNew().length, 2, `${ending}: the request's chats/new and the failover's — no third request; ${seen()}`)
+        assert.equal(direct.length - directBefore, 2, `${ending}: two completions calls, the second the failover's; ${seen()}`)
+        assert.equal(times(res.output, 'event: message_start'), 1, `${ending}: one message begun; ${seen()}`)
+        assert.equal(times(res.output, 'event: error'), 1, `${ending}: the failure ends the stream as its error event; ${seen()}`)
+        assert.equal(times(res.output, 'pong'), 0, `${ending}: no answer of a third request; ${seen()}`)
+        assert.equal(res.writableEnded, true, `${ending}: the stream was ended`)
+    }
 })
 
 test('Qwen2API-jk9: an answer that ended early without an error is not asked again — it is the answer it always was', { timeout: 15000 }, async () => {

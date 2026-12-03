@@ -32,6 +32,11 @@ mask() {
     | sed -E 's/\x1b\[[0-9;]*m//g'
 }
 now() { date -u +%H:%M:%S.%3NZ; }
+# Since Qwen2API-jva (2026-12-02): cut -c counts bytes, not characters — on the host the first line of the
+# retry mode ended in half of a Chinese character and printed as mojibake (Qwen2API-z96, 02.12; GNU cut
+# counts bytes for -c whatever the locale says). Every cut of this script goes through cutc: characters,
+# by a UTF-8 locale, in GNU sed — the same on the host and in Git Bash, checked in both.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 reqcount() { docker logs "$Q" 2>&1 | grep -a -c -E '发送聊天请求|发送图片视频请求'; }
 HEALTH_JS=$(cat <<'JS'
 const r = await fetch("http://signin-worker:3100/health")
@@ -39,7 +44,7 @@ const j = await r.json()
 console.log("pages " + j.residentPages + "/" + j.maxResidentPages + ", sessions " + j.sessions + ", queue " + JSON.stringify(j.pageLoadQueue) + ", grace " + j.forgetGraceMs)
 JS
 )
-health_q() { docker exec "$Q" bun -e "$HEALTH_JS" 2>&1 | cut -c1-200; }
+health_q() { docker exec "$Q" bun -e "$HEALTH_JS" 2>&1 | cutc 200; }
 quiet() { # in the last 10 minutes every stream the worker began has ended
   local L st al
   L=$(docker logs --since 10m "$W" 2>&1)
@@ -81,14 +86,15 @@ case "$MODE" in
     if [ "$RA" -ne 0 ] || [ "$RV" -ne 0 ]; then
       echo "DOCKER LOGS REFUSED (app rc $RA, worker rc $RV) — the counts and the lines below are not to be trusted"
     fi
-    echo "app lines $(printf '%s\n' "$A" | wc -l) | first: $(printf '%s\n' "$A" | head -n 1 | cut -c1-60) | last: $(printf '%s\n' "$A" | tail -n 1 | cut -c1-60)"
+    echo "app lines $(printf '%s\n' "$A" | wc -l) | first: $(printf '%s\n' "$A" | head -n 1 | cutc 60) | last: $(printf '%s\n' "$A" | tail -n 1 | cutc 60)"
     echo "--- whole retries in the app log (Qwen2API-jk9, Qwen2API-6qx)"
     echo "stream begun $(c "$A" ' 流式整体重试 \(') | stream delivered $(c "$A" ' 流式整体重试成功') | no-stream begun $(c "$A" ' 非流式整体重试 \(') | no-stream delivered $(c "$A" ' 非流式整体重试成功')"
     # The lines themselves: the words before 整体重试 — 流式整体重试, 非流式整体重试 — are one word each, with no
-    # space; the volatile sample looked for a space there, and printed nothing. `cut -c` counts bytes: a line cut
-    # inside a character loses that character. Of them, the first CEIL — said, when there are more.
+    # space; the volatile sample looked for a space there, and printed nothing. The cuts go through cutc, by
+    # characters: a line cut inside a character used to lose that character (Qwen2API-z96). Of them, the first
+    # CEIL — said, when there are more.
     RC=$(c "$A" '整体重试')
-    printf '%s\n' "$A" | grep -a -E '整体重试' | cut -c1-170 | head -n "$CEIL"
+    printf '%s\n' "$A" | grep -a -E '整体重试' | cutc 170 | head -n "$CEIL"
     [ "$RC" -gt "$CEIL" ] && echo "(the ceiling: $RC retry lines matched, the first $CEIL printed — V2_READ_RETRY_LINES raises it)"
     # The daily limit (Qwen2API-0mj): the recognition of the notice, the rotator's two marks, every account out for
     # the model, and the three ways the request is asked again — inside the Anthropic stream, inside an agent's
@@ -97,11 +103,14 @@ case "$MODE" in
     echo "--- daily limit (Qwen2API-0mj)"
     echo "notices $(c "$A" '\(daily_limit_notice\)：账户') | a model marked $(c "$A" '账户 \S+ 模型 \S+ 额度已耗尽，该模型暂停轮询 [0-9]+ 分钟') | an account marked $(c "$A" '账户 \S+ 额度已耗尽，暂停轮询 [0-9]+ 分钟') | every account out for the model $(c "$A" ' 的额度在所有可用账户上已用尽，最早 ')"
     echo "asked again: in the Anthropic stream $(c "$A" 'Anthropic 流式日限额静默重试 \(daily_limit_retry\)') | delivered $(c "$A" 'Anthropic 流式日限额静默重试成功 \(daily_limit_retry_ok\)') | in an agent's turn $(c "$A" '\(daily_limit_retry\); retrying with a different healthy account') | the request's whole retry: begun $(c "$A" '整体重试 \(原因: daily_limit_notice\)') (a switch each) | delivered $(c "$A" '整体重试成功 \(原因: daily_limit_notice[,)]')"
+    # Since Qwen2API-cqe (2026-12-02): the quota said by an error frame — the notice by another word, switched as
+    # the notice is on the road without a stream (src/utils/upstream-error.js#noteQuotaFrame, whole-answer-retry.js#run).
+    echo "quota by an error frame (Qwen2API-cqe): answered with it $(c "$A" 'Qwen 以错误帧报告额度耗尽 \(quota_frame\)：账户') | the request's whole retry: begun $(c "$A" '整体重试 \(原因: quota_frame\)') (a switch each) | delivered $(c "$A" '整体重试成功 \(原因: quota_frame[,)]')"
     echo "--- refusals"
     echo "app: chat requests $(c "$A" '发送聊天请求') (a failed one begins with the same words, and is counted too) | request failed $(c "$A" '发送聊天请求失败') | chat creation failed $(c "$A" 'Qwen chat creation failed') | the worker did not carry $(c "$A" 'signin-worker не прошёл') | ERROR $(c "$A" 'ERROR]') | WARN $(c "$A" 'WARN]')"
     echo "worker: egress calls $(c "$V" 'request POST /egress ->') | egress 504 $(c "$V" 'request POST /egress -> 504') | chatsNew 502 $(c "$V" '/api/v2/chats/new -> 502') | stream heads 200 $(c "$V" 'egress-stream [^ ]* -> 200') | heads 5xx $(c "$V" 'egress-stream [^ ]* -> 5') | heads 503 $(c "$V" 'egress-stream [^ ]* -> 503') | ended $(c "$V" 'egress-stream .* end \(') | cancelled $(c "$V" 'egress-stream .* cancelled \(') | renew 500 $(c "$V" 'request POST /renew -> 500') | token-refresh failed $(c "$V" 'token-refresh failed')"
     echo "--- error lines of the app (masked, last 20)"
-    printf '%s\n' "$A" | grep -a -E 'ERROR\]' | cut -c1-230 | tail -n 20
+    printf '%s\n' "$A" | grep -a -E 'ERROR\]' | cutc 230 | tail -n 20
     if [ "$RA" -ne 0 ] || [ "$RV" -ne 0 ]; then exit 3; fi
     ;;
   *) echo "unknown mode $MODE — count | window <since ISO> [n worker] [n app] | retry [since ISO]"; exit 2 ;;

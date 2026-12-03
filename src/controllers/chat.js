@@ -29,7 +29,11 @@ const {
     assertAnswerIsNotDailyLimitNotice,
     createDailyLimitNoticeWatch,
     DailyLimitNoticeError,
-    DAILY_LIMIT_NOTICE
+    DAILY_LIMIT_NOTICE,
+    // Since Qwen2API-cqe (2026-12-02): the quota said by an error frame — qwen's `quota_limit` —, marked where it
+    // is read on the road without a stream and switched as the notice is.
+    isQuotaFrameError,
+    noteQuotaFrame
 } = require('../utils/upstream-error.js')
 const { runOpenAIAgentTurn } = require('../utils/openai-agent-runtime.js')
 
@@ -1087,6 +1091,10 @@ const handleNonStreamResponse = async (res, response, enable_thinking, enable_we
             options
         )
     }
+    // Since Qwen2API-cqe (2026-12-02): the account whose answer is being read — the attempt's own, or the
+    // compensating round's, which takes an account itself. The pair that answered with the quota's error frame
+    // is marked in the catch, and it is this one — not the account the attempt began on.
+    let answeringAccount = options.currentAccount
     try {
         let fullContent = ''
         let fullReasoning = '' // 新版模式下累积的推理内容（reasoning_content）
@@ -1251,6 +1259,7 @@ const handleNonStreamResponse = async (res, response, enable_thinking, enable_we
                 if (retryResp.status && retryResp.response) {
                     const before = fullContent
                     upstreamFinishReason = null
+                    answeringAccount = retryResp.currentAccount || options.currentAccount
                     await accumulateUpstream(retryResp.response)
                     if (!upstreamCompleted && !upstreamFinishReason) {
                         // 消息维持原样: 这条 rama solo se alcanza desde el reintento por
@@ -1346,6 +1355,17 @@ const handleNonStreamResponse = async (res, response, enable_thinking, enable_we
         // The client went away and the upstream was closed for it: nothing failed,
         // and there is nobody to answer with an error.
         if (isClientGone(error)) return
+        // Since Qwen2API-cqe (2026-12-02): the quota said by an error frame — qwen's `quota_limit`, the old `RateLimited`
+        // — is the daily-limit notice's wall by another word, and takes the notice's way from here. The pair "account +
+        // model" is put out of rotation where the frame is read, once, whatever becomes of the request
+        // (utils/upstream-error.js#noteQuotaFrame): the next send passes the pair over, and so lands on another account.
+        // The error then goes out to the retry while the request has a switch for it — `wants` asks of the frame what it
+        // asks of the notice: the ceiling, the age of the request, the client. Without a switch — none left, the request
+        // too old, bound to one account with no bytes kept — the failure is answered below as it always was: the line,
+        // and the 429 with the frame's own message and wait. On a stream and in an agent's turn `wants` is false for
+        // the frame (the retry is made with `quotaFrame` for this road alone): those roads answer the quota by their own.
+        const quotaFrame = isQuotaFrameError(error)
+        if (quotaFrame) noteQuotaFrame(error, answeringAccount, upstreamModelOf(requestBody))
         // Since Qwen2API-jk9 (2026-11-27): an answer that broke while it was read, before a byte of it reached
         // the client, is the request's whole retry to make, and making it is the caller's
         // (utils/whole-answer-retry.js): it sends the request again and calls this again on the new answer, read
@@ -1355,8 +1375,9 @@ const handleNonStreamResponse = async (res, response, enable_thinking, enable_we
         if (options.wholeAnswerRetry?.wants(error)) throw error
         logger.error('非流式聊天处理错误', 'CHAT', '', error)
         // An error that says its account was already marked (the daily-limit notice:
-        // utils/upstream-error.js#noteDailyLimitNotice) marks nobody again.
-        if (!error.accountFailureRecorded) {
+        // utils/upstream-error.js#noteDailyLimitNotice) marks nobody again. Nor does the quota's frame: its pair
+        // is marked by the recognition alone, on the account that gave it (Qwen2API-cqe).
+        if (!quotaFrame && !error.accountFailureRecorded) {
             noteRateLimitedAccount(error, options.currentAccount, upstreamModelOf(requestBody))
         }
         if (!res.headersSent) writeOpenAIHttpError(res, upstreamErrorShape(error, '上游响应处理失败'))
@@ -1392,7 +1413,12 @@ const handleChatCompletion = async (req, res) => {
         // For the daily-limit notice it is asked again once, its pictures uploaded again on another account
         // (Qwen2API-h4n), while `reuploadable` says their bytes are kept; without them it is not, as before.
         pinned: () => Boolean(req.upload_account),
-        reuploadable: () => (req.uploads?.length || 0) > 0
+        reuploadable: () => (req.uploads?.length || 0) > 0,
+        // Since Qwen2API-cqe (2026-12-02): the quota said by an error frame gets the request's switches on the plain road
+        // without a stream alone (handleNonStreamResponse) — where `has_tools` is false and the request has no stream, as
+        // the dispatch below reads them. A stream and an agent's turn answer the quota by their own: the retry's `wants`
+        // stays false for the frame there, as it always was.
+        quotaFrame: !stream && req.has_tools !== true
     })
     // Since Qwen2API-h4n (2026-12-02): the request as it goes upstream. The middleware's body, as it always was,
     // until the pictures are uploaded again on another account: from then the one with the links of that upload.
@@ -1565,7 +1591,12 @@ const handleChatCompletion = async (req, res) => {
         // The client went away and its request was ended for it (the chat's creation, the
         // attachment of a context, the read): nothing failed, and nobody is left to answer.
         if (isClientGone(error)) return
-        logger.error('聊天处理错误', 'CHAT', '', error)
+        // The line of the road, as the handlers write it (Qwen2API-v0t): a stream's failure is
+        // said with a stream's word, a whole answer's without it. Since Qwen2API-h4n the 429 of
+        // a notice that could not be switched away comes here on both roads (whole-answer-retry
+        // .js#run); said with the stream's word always, it put a road without a stream among the
+        // ones with one, and the counter of the logs read it so. The answer below is not touched.
+        logger.error(stream ? '聊天处理错误' : '非流式聊天处理错误', 'CHAT', '', error)
         // Adjunto de contexto caido con tools: 503 reintentable (gemelo del 529 de
         // anthropic.js). Cualquier otra cosa conserva el 500 de siempre.
         const failure = describeUpstreamFailure(error, 500, 503)

@@ -1259,6 +1259,10 @@ describe('a whole answer asked for once more (Qwen2API-jk9): a client that leave
       context.mock.method(accountManager, 'recordAccountQuotaExhausted', () => {})
       const lines = retryLines(context)
       // The relay's words on a failure that is its own; a fault of the application's; a quota the first frame carried.
+      // The quota holds its place here because the request of this surface is BOUND: `upload_account` above ties it to
+      // its account, and it kept no bytes — for such a request the frame is the client's 429, as it always was. Since
+      // Qwen2API-cqe (2026-12-02) a plain request of /v1/chat/completions without a stream is asked again for the frame,
+      // as for the daily-limit notice (tests/quota-frame-retry.test.js); one bound like this is not, on either surface.
       const NOT = [
         ...['relay_silent', 'relay_closed', 'relay_malformed', 'relay_error', 'egress_timeout', 'page_fault',
           'account_removed', 'worker_unreachable'].map(code => [code, () => dyingWith(broke(code, code === 'relay_silent' || code === 'egress_timeout' ? 'ETIMEDOUT' : 'ECONNRESET'))]),
@@ -1275,7 +1279,7 @@ describe('a whole answer asked for once more (Qwen2API-jk9): a client that leave
 
         assert.equal(asked.length, 1, named)
         assert.ok(res.statusCode >= 400, `${named}: ${res.statusCode} ${JSON.stringify(res.body)}`)
-        if (named === 'the quota') assert.equal(res.statusCode, 429, 'the quota is the quota, as before')
+        if (named === 'the quota') assert.equal(res.statusCode, 429, 'the quota is the quota: 429 to a request bound to its account, as before')
       }
       assert.deepEqual(lines(), [])
     })
@@ -1553,7 +1557,8 @@ describe('a whole answer asked for once more (Qwen2API-jk9): a client that leave
         assert.equal(asked.length, 1, named)
         assert.equal(res.statusCode, 500, `${named}: ${JSON.stringify(res.body)}`)
         // What the controller's catch was handed says what happened: an error that names the call, not undefined.
-        const failure = said.filter(args => args[0] === (surface.name === '/v1/messages' ? 'Anthropic Messages 处理错误' : '聊天处理错误')).at(-1)?.[3]
+        // The catch writes the road's word (Qwen2API-v0t): this request has no stream, so without the stream's word.
+        const failure = said.filter(args => args[0] === (surface.name === '/v1/messages' ? 'Anthropic Messages 处理错误' : '非流式聊天处理错误')).at(-1)?.[3]
         assert.ok(failure instanceof TypeError, `${named}: a TypeError was thrown back, got ${failure}`)
         assert.match(String(failure.message), /sendChatRequest/, named)
       }

@@ -2360,7 +2360,12 @@ test('Qwen2API-nch: two accounts opening their pages at once load them one after
 
   assert.deepEqual(await Promise.all(emails.map(email => callOnce(post, email))), [200, 200])
   assert.equal(loads.length, 2)
-  // Timers never fire early.
+  // Both dates are taken in whole milliseconds, a few dozen microseconds after the turn each page was
+  // given (lib/page-load-queue.js): under load the first turn comes late, into any part of a
+  // millisecond, and the first page's launch and load fall into the millisecond after it, while the
+  // second's need not — 149 ms here, of 150 (Qwen2API-1ja). What keeps the interval whole is the queue:
+  // no turn begins before its time by the wall clock, and a gap is never a whole number of milliseconds
+  // (its jitter), so the second turn comes a whole millisecond or more past the interval.
   assert.ok(loads[1] - loads[0] >= 150, `the pages were loaded ${loads[1] - loads[0]} ms apart`)
   // The turn is waited for before the browser starts: a line of openings is not a line of browsers waiting.
   assert.ok(launches[1] - launches[0] >= 150, `the browsers were launched ${launches[1] - launches[0]} ms apart`)

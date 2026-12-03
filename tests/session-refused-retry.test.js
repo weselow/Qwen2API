@@ -377,7 +377,8 @@ describe('through the controllers: the client gets the answer of another account
         assert.equal(res.body?.error?.code, REFUSED)
         assert.equal(sends.length, 2)
         assert.equal(lines().filter(line => line.startsWith('warn REQUEST')).length, 1)
-        assert.equal(lines().filter(line => line === 'error CHAT 聊天处理错误').length, 1)
+        // The road's word (Qwen2API-v0t): a request without a stream is said without the stream's word.
+        assert.equal(lines().filter(line => line === 'error CHAT 非流式聊天处理错误').length, 1)
     })
 
     it('a request bound to the account of its upload is answered with the refusal, as before: one send', async () => {

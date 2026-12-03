@@ -14,6 +14,7 @@
     "forceRefresh": "强制刷新",
     "export": "导出账号",
     "statistics": "统计",
+    "clients": "客户端",
     "settings": "系统设置",
     "perPage": "每页显示:",
     "totalItems": "共 {n} 项",
@@ -79,6 +80,8 @@
         "reasonFailures": "连续失败",
         "reasonQuota": "日额度",
         "reasonSessionRefused": "会话被拒",
+        "quotaAllModels": "全部模型",
+        "quotaMark": "{model}：日额度，剩余 {until}",
         "tokenExpiring": "Token 即将过期",
         "cliUnsupported": "不支持 CLI 调用",
         "cliDisabled": "服务端已关闭 CLI（ENABLE_CLI=false）",
@@ -257,6 +260,26 @@
       "input": "输入",
       "output": "输出"
     }
+  },
+  "clients": {
+    "title": "按密钥查看客户端",
+    "backToDashboard": "返回账号管理",
+    "since": "自应用启动起统计 — {since}",
+    "refreshNote": "页面打开期间每 30 秒刷新一次",
+    "updatedAt": "更新于 {time}",
+    "loading": "加载中...",
+    "loadFailed": "加载客户端失败：",
+    "kindAdmin": "👑 管理员密钥",
+    "kindRegular": "🔐 普通密钥",
+    "kindRejected": "无效密钥",
+    "rejectedHint": "未带密钥或密钥不在设置里的请求。密钥本身不会被保存。",
+    "addresses": "地址数：{n}",
+    "requests": "请求数：{n}",
+    "noClients": "还没有人使用过这个密钥",
+    "colIp": "IP",
+    "colRequests": "请求数",
+    "colFirstSeen": "首次出现",
+    "colLastSeen": "最近一次"
   },
   "chat": {
     "title": "测试 ChatCompletion API",

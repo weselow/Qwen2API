@@ -26,6 +26,12 @@ CREDS=/root/.v2-accounts.tsv
 W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
 date -u +%FT%TZ
 
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line over the byte of the cut ended in half of its last sign. What the measurement prints —
+# with the errors of node and the answers of the proxy and of the hosts on its way — is cut by cutc: characters,
+# by a UTF-8 locale, in GNU sed — which the tests of the repository run in the gate's container and in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
+
 JS=$(cat <<'JS'
 import net from "node:net"
 import tls from "node:tls"
@@ -105,6 +111,6 @@ i=0
 while IFS= read -r l; do
   i=$((i + 1)); [ -n "$l" ] || continue
   printf '%s\n' "$l" | docker exec -i -e BYTES="$BYTES" "$W" node -e "$JS" 2>&1 \
-    | sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g' | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/' | cut -c1-400
+    | sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g' | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/' | cutc 400
   sleep 3
 done < <(tr -d '\r' < "$CREDS" | awk -F '\t' '{ print $3 }' | sort -u | while IFS= read -r p; do printf 'proxy\t-\t%s\n' "$p"; done)

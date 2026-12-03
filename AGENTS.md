@@ -177,7 +177,7 @@ The manual cross-check — the same per-file sum the gate computes, run inside
 either gate image at the root of a tree with `node_modules`:
 
 ```bash
-for f in tests/*.test.js; do node --test --test-isolation=none --test-force-exit "$f"; done | grep -aE '^. tests [0-9]+$' | awk '{s+=$3}END{print s}'
+for f in tests/*.test.js; do node --test --test-isolation=none --test-force-exit "$f"; done | LC_ALL=C.UTF-8 grep -aE '^. tests [0-9]+$' | awk '{s+=$3}END{print s}'
 ```
 
 Keep the `-a` on that grep: it is load-bearing — `tool-prompt.test.js` emits

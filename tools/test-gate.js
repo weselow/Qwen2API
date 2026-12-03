@@ -60,9 +60,12 @@ const SUMMARY_KEYS = ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped',
 // `-a` is load-bearing — some test files emit bytes that make grep declare the
 // stream binary and suppress the summary line, silently subtracting that whole
 // file from the sum.
+// `LC_ALL=C.UTF-8` is load-bearing too — the gate images set no locale, and in
+// the C locale grep matches byte by byte, so `.` takes no three-byte ℹ of the
+// spec reporter: every summary line is dropped and the sum comes back empty.
 const PER_FILE_SUM =
   'for f in tests/*.test.js; do node --test --test-isolation=none --test-force-exit "$f"; done | ' +
-  'grep -aE \'^. tests [0-9]+$\' | awk \'{s+=$3}END{print s}\''
+  'LC_ALL=C.UTF-8 grep -aE \'^. tests [0-9]+$\' | awk \'{s+=$3}END{print s}\''
 
 // Matches both reporters: spec ("ℹ tests 972") and tap ("# tests 972").
 const summaryLine = (key) => new RegExp(`^(?:\\u2139|#)\\s+${key}\\s+(\\d+)\\s*$`)

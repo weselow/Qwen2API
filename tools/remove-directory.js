@@ -43,8 +43,13 @@ const { readdir, rm } = require('node:fs/promises')
 const { setTimeout: delay } = require('node:timers/promises')
 
 // What Windows answers while something still holds the directory or a file in it —
-// the three codes fs.rm retries on Node as well.
-const BUSY = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY'])
+// the three codes fs.rm retries on Node as well — and EFAULT, Bun's answer on
+// the CI Windows runner of 02.12 (Qwen2API-1xr): 2 ms after the archive was
+// written, `rm` of the packaging staging directory failed with "EFAULT: bad
+// address in system call argument" (errno -14), three runs of one PR in a row.
+// What stands behind that errno is not established; that it is a hold of the
+// same transient kind is the hypothesis, and the wait-it-out covers it alike.
+const BUSY = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EFAULT'])
 
 const ATTEMPTS = 10
 const PAUSE_MS = 100

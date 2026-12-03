@@ -34,10 +34,15 @@ Q=$(docker ps --format '{{.Names}}' | grep "$S" | grep -v -E 'signin-worker|dnsp
 W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
 date -u +%FT%TZ
 
+# Since Qwen2API-c8x (2026-12-02): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh): a line of
+# the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended in half of it. Every cut
+# of this script — the end of the mask, the worker's health — goes through cutc: characters, by a UTF-8 locale,
+# in GNU sed — the same on the host and in Git Bash, checked in both.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 mask() {
   sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/[A-Za-z0-9+\/]{80,}/{redacted}/g' \
   | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' \
-  | sed -E 's/\x1b\[[0-9;]*m//g; s/(key=)[A-Za-z0-9_.-]+/\1<redacted>/g' | cut -c1-360
+  | sed -E 's/\x1b\[[0-9;]*m//g; s/(key=)[A-Za-z0-9_.-]+/\1<redacted>/g' | cutc 360
 }
 worker_log() {
   echo "--- worker log ($1)"
@@ -211,5 +216,5 @@ elif [ "$MODE" = vidabort ]; then
 else
   worker_log 4m; app_log 4m
 fi
-echo "worker health: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cut -c1-400)"
+echo "worker health: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cutc 400)"
 [ "$RC" = 0 ] || exit $RC

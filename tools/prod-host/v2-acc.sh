@@ -33,10 +33,18 @@ LAST=/root/.v2-media-last
 Q=$(docker ps --format '{{.Names}}' | grep "$S" | grep -v -E 'signin-worker|dnsproxy')
 W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
 date -u +%FT%TZ
+
+# Since Qwen2API-c8x (2026-12-02): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh): a line of
+# the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended in half of it. The cuts
+# of this script's log lines — the end of the mask — and of the health mode go through cutc: characters, by a
+# UTF-8 locale, in GNU sed — the same on the host and in Git Bash, checked in both.
+# Since Qwen2API-fsp (2026-12-03): the worker's health after a del goes through cutc too. The one cut that
+# counts bytes here is the date of stat in profiles: what it reads is ASCII, as the line above it says.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 mask() {
   sed -E 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g; s/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/[A-Za-z0-9+\/]{80,}/{redacted}/g' \
   | sed -E 's/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' \
-  | sed -E 's/\x1b\[[0-9;]*m//g' | cut -c1-360
+  | sed -E 's/\x1b\[[0-9;]*m//g' | cutc 360
 }
 log_lines() { # WINDOW
   echo "--- worker log ($1)"
@@ -168,7 +176,7 @@ case "$MODE" in
     docker exec "$Q" bun -e "$COMMON_JS$STATE_JS" 2>&1 | mask
     ;;
   health)
-    docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cut -c1-600
+    docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cutc 600
     ;;
   profiles)
     docker exec "$Q" bun -e "$COMMON_JS$PROFILES_JS" 2>&1 > /root/.v2-profile-map.txt
@@ -178,6 +186,7 @@ case "$MODE" in
       [ -d "$d" ] || continue
       id=$(basename "$d")
       who=$(awk -F '\t' -v id="$id" '$1 == id { print $2 " | " $3 }' /root/.v2-profile-map.txt)
+      # The date of stat is ASCII — digits, a dash, a space, a colon, a dot —, so cut -c counts characters here as it counts bytes.
       echo "  $(stat -c '%y' "$d" | cut -c1-16)  $id  ${who:-belongs to NO account of the application}"
     done
     rm -f /root/.v2-profile-map.txt
@@ -205,7 +214,7 @@ case "$MODE" in
     printf '%s\n' "$OUT" | grep -v '^PROFILE_ID=' | mask
     PID_NAME=$(printf '%s\n' "$OUT" | sed -n 's/^PROFILE_ID=//p')
     echo "profile folder of this account in the worker: $(docker exec "$W" sh -c "[ -d /app/profiles/$PID_NAME ] && echo PRESENT || echo absent")"
-    echo "--- worker health now: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cut -c1-400)"
+    echo "--- worker health now: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cutc 400)"
     log_lines 3m
     echo "profile folder after: $(docker exec "$W" sh -c "[ -d /app/profiles/$PID_NAME ] && echo PRESENT || echo absent")"
     ;;

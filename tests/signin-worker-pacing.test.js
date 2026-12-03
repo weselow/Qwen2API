@@ -822,6 +822,113 @@ test('Qwen2API-nch: a turn that began late — a loaded machine — is what the 
   spaced(began, 200, 'loads')
 })
 
+// A timer wakes a waiting turn when the loop's clock says its time has come, and that is not the wall
+// clock: it counts in whole milliseconds, from wherever the loop's iteration stood when the timer was
+// armed. So a turn came before its own time by the wall clock (Qwen2API-1ja: 16 of 300 on a quiet
+// machine, 75 of 1500 under one), and the turn after it — armed by the wall clock — a millisecond less
+// than its gap after it by the clock a caller dates with: two pages loaded 149 ms apart at an interval
+// of 150 (signin-worker-egress.test.js). Since Qwen2API-1ja the queue waits out what is left to a
+// turn's time. Staged with both clocks in the test's hand — the timers are t.mock.timers', the wall
+// clock a number — and read exactly: nothing here depends on real time. The first form of this test
+// let the timer run on the real clock against a wall clock 150 ms behind it, and allowed the rest
+// waited out at most 150 ms. A CI run of main 13e15be read 151 in both its jobs: a real timer wakes
+// within some two milliseconds of the instant it was armed for, read by the wall clock's whole
+// milliseconds, and there it woke a fraction short of the turn's time — the very thing the queue is
+// cured of. No reading of real time is exact, on a loaded machine least of all.
+test('Qwen2API-1ja: a turn woken before its time by the wall clock waits the rest out — no turn begins before its time', { timeout: 10000 }, async t => {
+  holdTheLoop(t)
+  // Both clocks are the test's: the queue's timers are t.mock.timers', and the wall clock a number.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const wall = { now: 1_700_000_000_000 }
+  t.mock.method(Date, 'now', () => wall.now)
+  // What the queue arms, as it asks for it. A queue that re-arms a turn on time, over and over, would
+  // not leave the tick on fake timers: it is said of here, and not left to run out of memory.
+  const armed = []
+  const mockedSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    armed.push(ms)
+    assert.ok(armed.length <= 8, `timers armed: ${armed.join(', ')}ms — a poll, not a wait`)
+    return mockedSetTimeout(fn, ms, ...rest)
+  }
+  // The real event loop once, so that what a tick set in motion is finished before the next one.
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  // A queue of 400 ms on these clocks, its first turn handed out: the wall clock reads `firstAt` then.
+  const queueOnFirstTurn = async () => {
+    armed.length = 0
+    const queue = createPageLoadQueue({ minIntervalMs: 400, random: () => 0 })
+    const first = queue.wait().then(() => Date.now())
+    assert.deepEqual(armed, [0], 'the first turn of a quiet queue waits for no timer')
+    t.mock.timers.tick(1)
+    return { queue, firstAt: await first }
+  }
+  try {
+    // The timer fires on its own clock, on time; the wall clock stands 150 ms behind it.
+    const { queue, firstAt } = await queueOnFirstTurn()
+    let handed = null
+    queue.wait().then(() => { handed = Date.now() })
+    assert.deepEqual(armed, [0, 400], 'its own timer: one interval after the turn before it')
+    wall.now = firstAt + 250
+    t.mock.timers.tick(400)
+    await settle()
+    assert.equal(handed, null, 'woken before its time, the turn is not handed out')
+    assert.deepEqual(queue.stats(), { waiting: 1, nextInMs: 150 }, 'still in line, with its whole rest to wait')
+    assert.deepEqual(armed, [0, 400, 150], 'one timer more, for the rest of its time and no more: not a poll')
+    // A millisecond short of its time: still in line. The last one: handed out, at its time.
+    t.mock.timers.tick(149)
+    await settle()
+    assert.equal(handed, null, 'a millisecond short of its time, the turn is not handed out')
+    wall.now = firstAt + 400
+    t.mock.timers.tick(1)
+    await settle()
+    assert.equal(handed, firstAt + 400, 'the turn begins at its time: no earlier, and no later')
+    assert.deepEqual(armed, [0, 400, 150])
+    assert.deepEqual(queue.stats(), { waiting: 0, nextInMs: 0 })
+
+    // The rest of a timer a millisecond early is that millisecond; and a timer on time by the wall
+    // clock, or late, hands its turn out as it wakes it: no timer more.
+    for (const [behind, rest] of [[1, 1], [0, 0], [-1, 0]]) {
+      const { queue: inline, firstAt: at } = await queueOnFirstTurn()
+      let handed = null
+      inline.wait().then(() => { handed = Date.now() })
+      // The timer fires 400 ms after the first turn, with the wall clock `behind` ms short of that.
+      wall.now = at + 400 - behind
+      t.mock.timers.tick(400)
+      await settle()
+      if (rest === 0) {
+        assert.equal(handed, at + 400 - behind, `${behind === 0 ? 'on time' : 'late'} by the wall clock: handed out as the timer wakes it`)
+        assert.deepEqual(armed, [0, 400], 'no timer more')
+        continue
+      }
+      assert.equal(handed, null, 'a millisecond early by the wall clock: not handed out')
+      assert.deepEqual(armed, [0, 400, rest], 'one timer more, of that millisecond')
+      wall.now = at + 400
+      t.mock.timers.tick(rest)
+      await settle()
+      assert.equal(handed, at + 400, 'at its time')
+      assert.deepEqual(armed, [0, 400, rest])
+    }
+
+    // A stop while it waits the rest out ends the wait as every stop does — and nothing is handed out after it.
+    const last = await queueOnFirstTurn()
+    const second = last.queue.wait().then(() => 'handed out', error => error.code)
+    wall.now = last.firstAt + 250
+    t.mock.timers.tick(400)
+    await settle()
+    assert.deepEqual(last.queue.stats(), { waiting: 1, nextInMs: 150 })
+    last.queue.stop()
+    await settle()
+    assert.deepEqual(armed, [0, 400, 150], 'its timer is cleared, and none is armed for it any more')
+    assert.equal(await second, 'page_closed', 'the wait ends with page_closed')
+    wall.now = last.firstAt + 400
+    t.mock.timers.tick(400)
+    await settle()
+    assert.deepEqual(last.queue.stats(), { waiting: 0, nextInMs: 0 })
+  } finally {
+    globalThis.setTimeout = mockedSetTimeout
+    t.mock.timers.reset()
+  }
+})
+
 test('Qwen2API-nch: the queue says how many loads wait for their turn and how far the next one is', async t => {
   holdTheLoop(t)
   const queue = createPageLoadQueue({ minIntervalMs: 1000, random: () => 0 })

@@ -27,16 +27,23 @@ W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
 date -u +%FT%TZ
 
 mask() { sed -E 's/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g'; }
+# Since Qwen2API-c8x (2026-12-02): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh): a line of
+# the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended in half of it. The cuts
+# of this script's log lines go through cutc: characters, by a UTF-8 locale, in GNU sed — the same on the host
+# and in Git Bash, checked in both.
+# Since Qwen2API-fsp (2026-12-03): the worker's health line and the client's output go through cutc too — a
+# health note and the app's answer carry them no less. No cut of this script counts bytes.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 worker_log() {
   echo "--- worker log ($1)"
-  docker logs --since "$1" "$W" 2>&1 | mask | grep -a -E 'resident-open|resident-close|egress|renew|session|challenge|kept|page_|egress_|error|Error' | tail -n 70 | cut -c1-230
+  docker logs --since "$1" "$W" 2>&1 | mask | grep -a -E 'resident-open|resident-close|egress|renew|session|challenge|kept|page_|egress_|error|Error' | tail -n 70 | cutc 230
 }
 app_log() {
   echo "--- app log ($1)"
-  docker logs --since "$1" "$Q" 2>&1 | mask | grep -a -E '聊天处理错误|mid_stream_|ERROR|WARN|chat challenge|signin-worker|v2 |续期|challenge|usage|切换|switch|retry|重试|补偿|-> 4|-> 5' | tail -n 70 | cut -c1-250
+  docker logs --since "$1" "$Q" 2>&1 | mask | grep -a -E '聊天处理错误|mid_stream_|ERROR|WARN|chat challenge|signin-worker|v2 |续期|challenge|usage|切换|switch|retry|重试|补偿|-> 4|-> 5' | tail -n 70 | cutc 250
 }
 flags() {
-  echo "worker: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cut -c1-200)"
+  echo "worker: $(docker exec "$Q" bun -e 'fetch("http://signin-worker:3100/health").then(async r=>console.log(r.status,await r.text()))' 2>&1 | cutc 200)"
 }
 
 # The stand-in: a server of the app's own runtime (Bun in the app's container) that reads the
@@ -236,7 +243,7 @@ else
   docker exec -e MODE="$MODE" "$Q" bun -e "$CLIENT_JS" > "$OUT" 2>&1
   RC=$?
 fi
-sed -E 's/(key=|eyJ)[A-Za-z0-9_.-]+/\1<redacted>/g' "$OUT" | cut -c1-400
+sed -E 's/(key=|eyJ)[A-Za-z0-9_.-]+/\1<redacted>/g' "$OUT" | cutc 400
 rm -f "$OUT"
 echo "client exit: $RC"
 

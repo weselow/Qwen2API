@@ -174,6 +174,29 @@
  * complained of. The switches the Anthropic stream and the agent runtime make inside
  * their own stream and turn are the lines they always wrote
  * (`app.dailyLimitRetry.stream`, `.agent`), and their lines of delivery.
+ *
+ * Since Qwen2API-v0t (2026-12-02) it knows the upload's own error lines too
+ * (`app.uploadFailed.*`, src/utils/upload.js): the STS token call that failed after
+ * its retries, and the flow's line that wraps every failure of an upload that went
+ * out — which is what the switch's `upload_failed` above points at, and what any
+ * plain upload's failure is said by. They are complained of, by the line.
+ *
+ * Since Qwen2API-cqe (2026-12-02) it knows the quota said by an ERROR FRAME of
+ * qwen's answer — `code: "quota_limit"` under a 200, seen live on prod on 02.12,
+ * ten times in two hours and all without a stream —, and what the app does about
+ * it on the road without a stream of /v1/chat/completions: the pair "account +
+ * model" is put out of rotation, and the request is asked again on another account
+ * while one is left for the model, as for the daily-limit notice — the same
+ * switches, their count and their ceiling. The recognition is counted
+ * (`app.quotaFrame`, by the code on the line), a switch is a begun line by its
+ * reason (`app.wholeAnswerRetry.quota_frame`), and the delivery is counted apart,
+ * like the notice's (`app.quotaFrameRetry.delivered`, `.switches`, `.multi`). None
+ * is a complaint of its own — the limit is qwen's. Until then every such answer
+ * was a failed answer while the application handled it (`app.wholeAnswerFailed`),
+ * which the verdict complained of; where a switch was made that line is no longer
+ * written, and where none could be — a request bound to the account of its upload
+ * with no bytes kept, the ceiling, a request too old — the client's 429 is still
+ * said by it, as the notice's is.
  */
 
 // Terminal colors, as the logger writes them on a console.
@@ -215,6 +238,9 @@ const CHAT_REQUEST_FAILED = 'app.chatRequestFailed.'
 //                        all, and its controller's catch comes after `run` too.
 //   daily_limit_notice   the notice's WARN (app.dailyLimitNotice), which is no failure; since Qwen2API-jy9 a begun
 //                        line for every switch, and a delivered line with their count.
+//   quota_frame          since Qwen2API-cqe (2026-12-02), the quota said by an error frame on the road without a stream:
+//                        its recognition's WARN (app.quotaFrame), which is no failure, and the rotator's mark with it; a
+//                        begun line for every switch — the notice's own count —, and a delivered line with their count.
 //
 // So a retry of any other reason takes nothing: the nearest failure line before it in the log would be another
 // request's, for requests are logged as they interleave.
@@ -777,7 +803,8 @@ function readAppLine(report, level, message, at) {
         // begun to hand to its client ends in an error frame. The error is on the lines after.
         bump(report, 'app.chatFailed')
     } else if (message === '非流式聊天处理错误') {
-        // The same of an answer without a stream: the client gets a 502.
+        // The same of an answer without a stream (src/controllers/chat.js): the client gets a 502 — or, of a quota, the
+        // 429 the handler answers where no switch could be made for it (Qwen2API-cqe; before it, at once).
         bump(report, 'app.wholeAnswerFailed')
     } else if (message === 'Anthropic Messages 处理错误') {
         // The same on the Anthropic route (src/controllers/anthropic.js), with a stream and without.
@@ -801,6 +828,8 @@ function readAppLine(report, level, message, at) {
         // (session_refused): one begun line per switch, under the same two words of the retry. Since
         // Qwen2API-h4n so is the request's one re-ask with its pictures uploaded again on another account
         // (daily_limit_reupload) — read as every reason is, and with the upload switch's own (readAppLine).
+        // Since Qwen2API-cqe so is every switch made for the quota said by an error frame (quota_frame): the
+        // notice's own switches, on the road without a stream of /v1/chat/completions.
         bump(report, 'app.wholeAnswerRetry')
         bump(report, `app.wholeAnswerRetry.${found[2]}`)
         if (found[1] === '流式') bump(report, 'app.wholeAnswerRetry.stream')
@@ -845,6 +874,19 @@ function readAppLine(report, level, message, at) {
         bump(report, 'app.sessionRefusedRetry.switches', Number(found[2]))
         if (Number(found[2]) > 1) bump(report, 'app.sessionRefusedRetry.multi')
         if (found[1] === '流式') bump(report, 'app.wholeAnswerRetry.stream.delivered')
+    } else if ((found = /^非流式整体重试成功 \(原因: quota_frame, (\d+) switch(?:es)?\)$/.exec(message))) {
+        // ...and the answer reached the client, after as many switches for the quota said by an error frame as the line
+        // says (Qwen2API-cqe, 2026-12-02; src/utils/whole-answer-retry.js#run): the request was asked again while another
+        // account was left for the model — the notice's own switches, by another word of the same wall. Counted apart, like
+        // the notice's (app.quotaFrameRetry.*): the requests delivered after the frame, the switches they took in all, and
+        // the ones among them that needed more than one. Read before the line of every other reason, which would take
+        // the count for a detail of the reason's. Without the stream's word: the frame is switched on the road without
+        // a stream only (src/controllers/chat.js, `quotaFrame`), so the line is the non-stream's — a stream's line of
+        // this reason, should one ever be written, is read by the branch of every reason below.
+        bump(report, 'app.wholeAnswerRetry.delivered')
+        bump(report, 'app.quotaFrameRetry.delivered')
+        bump(report, 'app.quotaFrameRetry.switches', Number(found[1]))
+        if (Number(found[1]) > 1) bump(report, 'app.quotaFrameRetry.multi')
     } else if ((found = /^(非流式|流式)整体重试成功 \(原因: ([a-z_0-9]+)(?:, .*)?\)$/.exec(message))) {
         // ...and the retried answer reached the client.
         bump(report, 'app.wholeAnswerRetry.delivered')
@@ -856,8 +898,9 @@ function readAppLine(report, level, message, at) {
         // Of the retries that took a failure, the earliest one still open is delivered. The delivered line carries
         // the reason of the request's last attempt (utils/whole-answer-retry.js, `run`): upstream_5xx where the
         // retried answer came, or — where that answer was the daily-limit notice and the request was switched for it —
-        // daily_limit_notice. A taken retry that ended in such a switch is not closed here, and reads as not delivered:
-        // the safer side, for a delivery read too many would hide what became of the request. Since Qwen2API-zps the
+        // daily_limit_notice; since Qwen2API-cqe, where that answer was the quota said by an error frame and the request
+        // was switched for it, quota_frame. A taken retry that ended in such a switch is not closed here, and reads as not
+        // delivered: the safer side, for a delivery read too many would hide what became of the request. Since Qwen2API-zps the
         // chats/new road's reason closes its own too.
         if ((found[2] === TAKES_A_FAILURE || found[2] === TAKES_CHATS_NEW) && report.takenOpen[found[2]] > 0) {
             report.takenOpen[found[2]]--
@@ -896,11 +939,25 @@ function readAppLine(report, level, message, at) {
         // #noteDailyLimitNotice): the pair "account + model" went out of rotation for an hour. Counted, and no
         // complaint of this line's own — the limit is qwen's, and the request was asked again on another account
         // where it could be. The account on the line goes nowhere. The 429 a client gets where it could not be
-        // is still counted, and said, as a failed answer by the line of the handler that answered it — as the
-        // old quota frame's 429 is. The retry of a whole answer or of a stream for the notice is counted with
+        // is still counted, and said, as a failed answer by the line of the handler that answered it — as the quota
+        // said by an error frame still is where its switch could not be made (Qwen2API-cqe; the line after this one).
+        // The retry of a whole answer or of a stream for the notice is counted with
         // the others, by its reason (daily_limit_notice); the two lines below are the switches the Anthropic
         // stream and the agent runtime make inside a turn, where the request is not made from its start.
         bump(report, 'app.dailyLimitNotice')
+    } else if ((found = /^Qwen 以错误帧报告额度耗尽 \(quota_frame\)：账户 \S+ 的模型 \S+，code (.+)$/.exec(message))) {
+        // Since Qwen2API-cqe (2026-12-02): qwen answered a request without a stream with the quota said by an error
+        // frame — `code: "quota_limit"` under a 200 (src/utils/upstream-error.js#noteQuotaFrame, read in
+        // src/controllers/chat.js#handleNonStreamResponse — the plain road: an agent's turn answers the end of its
+        // budget with an error of its own, and writes no recognition): the pair "account + model" went out of
+        // rotation — the rotator's line after it, counted as every mark is —, and the request was asked again on
+        // another account where one was left for the model (a begun line by the reason quota_frame). Counted, and no
+        // complaint of this line's own — the limit is qwen's, as the notice's is. The code on the line is qwen's word
+        // as the app wrote it, letters, digits and `_`, `.`, `-`; counted by it, and as `other` where it has no such
+        // shape. The account on the line goes nowhere. A 429 the client got where no switch could be made is still
+        // counted, and said, as a failed answer by the line of the handler that answered it — as before the switch.
+        bump(report, 'app.quotaFrame')
+        bump(report, `app.quotaFrame.code.${/^[A-Za-z0-9_.-]+$/.test(found[1]) ? found[1] : 'other'}`)
     } else if (message.startsWith('Anthropic 流式日限额静默重试成功 (daily_limit_retry_ok)')) {
         bump(report, 'app.dailyLimitRetry.stream.delivered')
     } else if (message.startsWith('Anthropic 流式日限额静默重试 (daily_limit_retry)')) {
@@ -927,6 +984,17 @@ function readAppLine(report, level, message, at) {
         // The switch fell under the application (src/utils/whole-answer-retry.js#run): the error is on the lines after,
         // and the client got the notice's 429, as before the switch existed. Complained of when the feed is over.
         bump(report, 'app.dailyLimitReupload.error')
+    } else if (/^请求STS Token失败 \(重试: \d+\)$/.test(message)) {
+        // The upload's own error lines (src/utils/upload.js; Qwen2API-v0t, 2026-12-02): the STS token call that
+        // failed — one line per attempt that failed, the retry's number on it. Counted, and not left among the
+        // unknown errors: a failed upload is the road to qwen.ai's storage saying no (a proxy, the WAF), and the
+        // reason is on the lines after — where the switch was not made for the upload's sake
+        // (app.dailyLimitReupload.notMade.upload_failed), these are the lines it points at.
+        bump(report, 'app.uploadFailed.stsToken')
+    } else if (message === '文件上传流程失败') {
+        // The flow's own line, which wraps every failure of an upload that went out — the STS token's among
+        // them: one failed upload is said here twice, by its step and by its flow. Counted with the other's.
+        bump(report, 'app.uploadFailed.flow')
     } else if (message.includes(' 的额度在所有可用账户上已用尽，最早 ')) {
         // Every account with a valid token is out of the request's model (Qwen2API-0mj; src/utils/request.js
         // #sendChatRequest): the client got a 429 with the wait of the soonest mark. Counted, and no complaint
@@ -1122,6 +1190,13 @@ function complaints(report) {
     if (unkept) why.push(`${unkept} request(s) bound to the account of an upload that kept no pictures: the upload switch of the daily limit was not made`)
     if (count('app.dailyLimitReupload.error')) {
         why.push(`${count('app.dailyLimitReupload.error')} upload switch(es) of the daily limit fell under the application: the error is on the lines after`)
+    }
+    // Since Qwen2API-v0t (2026-12-02): the upload's own error lines (src/utils/upload.js,
+    // app.uploadFailed.*) — an upload that did not go through, by its step and by its flow. Where the
+    // switch's upload_failed stands in front of them, these are the lines it points at: the reason is
+    // on the lines after. Said by the line, as a failed upload may write several.
+    if (total(report, 'app.uploadFailed.')) {
+        why.push(`${total(report, 'app.uploadFailed.')} upload error line(s) of an upload that failed: the reason is on the lines after (the road to the storage, its WAF, or the upload itself)`)
     }
     // The worker's own answer to an egress call that was not a success. The app's
     // line says which code when the app's log is in the feed; the worker's alone still says it happened.

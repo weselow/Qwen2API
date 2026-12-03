@@ -62,6 +62,9 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
       "password": "...",
       "token": "...",
       "expires": 1234567890,
+      "quotaCooldowns": [
+        { "model": "qwen3.8-max", "cooldownEndsAt": 1767229200000 }
+      ],
       "proxy": "http://10.0.0.1:8080"
     }
   ]
@@ -69,6 +72,8 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
 ```
 
 When the [proxy](file://d:\Code\Qwen2API\src\utils\account-parser.js#L27-L27) field is `null` or missing, the account falls back to the global `PROXY_URL` (if configured).
+
+`quotaCooldowns` (optional; kept by the service — no need to edit it by hand) lists the quota marks "account + model": `model` is the upstream model name (`*` — the whole account), `cooldownEndsAt` is when the mark ends, in ms. Written as a mark changes; at start the service restores the marks that have not expired and skips those that have.
 
 > ⚠️ **Note:** Proxy URLs returned by the interface are not sanitized. This project assumes it runs in a trusted local or private network environment used by a single administrator.
 
@@ -401,7 +406,7 @@ Qwen2API/
 └── public/                          # Frontend project directory
     ├── dist/                        # Compiled frontend files
     │   ├── assets/                  # Static resources
-    │   ├── favicon.png
+    │   ├── favicon.svg
     │   └── index.html
     ├── src/                         # Frontend source code
     │   ├── App.vue                  # Main application component
@@ -409,20 +414,35 @@ Qwen2API/
     │   ├── style.css                # Global styles
     │   ├── assets/                  # Static resources
     │   │   └── background.mp4
+    │   ├── components/              # Components directory
+    │   │   ├── LangSwitcher.vue     # Language switcher
+    │   │   ├── StatsAccountCard.vue # Statistics page: account card
+    │   │   ├── StatsBarChart.vue    # Statistics page: bar chart
+    │   │   ├── StatsTotals.vue      # Statistics page: totals panel
+    │   │   └── SvgSparkline.vue     # SVG sparkline
+    │   ├── locales/                 # Interface languages
+    │   │   ├── en.json              # English
+    │   │   ├── ru.json              # Russian
+    │   │   └── zh.json              # Chinese
     │   ├── routes/                  # Route configuration
     │   │   └── index.js
+    │   ├── utils/                   # Utility functions directory
+    │   │   └── format.js            # Compact number formatting (415575 → 415k)
     │   └── views/                   # Page components
     │       ├── auth.vue             # Authentication page
     │       ├── dashboard.vue        # Dashboard page
-    │       └── settings.vue         # Settings page
+    │       ├── settings.vue         # Settings page
+    │       ├── statistics.vue       # Statistics page
+    │       ├── clients.vue          # Clients by API key (the client addresses of every API key)
+    │       └── chat.vue             # ChatCompletion API test page
     ├── package.json                 # Frontend dependency configuration
-    ├── package-lock.json
+    ├── bun.lock                     # Bun dependency lockfile
     ├── index.html                   # Frontend entry HTML
     ├── postcss.config.js            # PostCSS configuration
     ├── tailwind.config.js           # TailwindCSS configuration
     ├── vite.config.js               # Vite build configuration
     └── public/                      # Public static resources
-        └── favicon.png
+        └── favicon.svg
 ```
 
 ## 📖 API Documentation

@@ -21,6 +21,11 @@ LAST=/root/.v2-media-last
 Q=$(docker ps --format '{{.Names}}' | grep "$S" | grep -v -E 'signin-worker|dnsproxy')
 W=$(docker ps --format '{{.Names}}' | grep "$S" | grep signin-worker)
 date -u +%FT%TZ
+# Since Qwen2API-fsp (2026-12-03): cut -c counts bytes, not characters (Qwen2API-jva, in v2-read.sh; Qwen2API-c8x,
+# in v2-abort.sh): a line of the logs with a Cyrillic letter or a Chinese character over the byte of the cut ended
+# in half of it. The two log lines of this script go through cutc: characters, by a UTF-8 locale, in GNU sed —
+# which the tests of the repository run in the gate's container and in Git Bash.
+cutc() { LC_ALL=C.UTF-8 sed -E "s/^(.{${1}}).*/\1/"; }
 # Live requests go one at a time, a minute apart by the prod host's own clock — the barrier of v2-media.sh.
 if [ "$MODE" != dry ]; then
   now=$(date -u +%s); last=$(cat "$LAST" 2>/dev/null || echo 0); left=$((65 - (now - last)))
@@ -64,6 +69,6 @@ try {
 } catch (e) { console.log("FETCH ERR", e.message, at()) }
 '
 echo '--- worker log (last 6 min)'
-docker logs --since 6m "$W" 2>&1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | tail -n 24 | cut -c1-200
+docker logs --since 6m "$W" 2>&1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | tail -n 24 | cutc 200
 echo '--- app log (last 6 min: chat creation, egress, session lines)'
-docker logs --since 6m "$Q" 2>&1 | grep -a -E 'chat creation failed|signin-worker|v2 |chat challenge|completions|upstream_|发送聊天请求|COMPLETIONS_TRANSPORT|CHAT_CREATION_TRANSPORT' -A1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | tail -n 40 | cut -c1-220
+docker logs --since 6m "$Q" 2>&1 | grep -a -E 'chat creation failed|signin-worker|v2 |chat challenge|completions|upstream_|发送聊天请求|COMPLETIONS_TRANSPORT|CHAT_CREATION_TRANSPORT' -A1 | sed -E 's/eyJ[A-Za-z0-9_.-]+/<jwt>/g; s/([A-Za-z0-9._%+-]{1,3})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/\1***@\2/g' | tail -n 40 | cutc 220

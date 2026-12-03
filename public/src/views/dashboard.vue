@@ -4,8 +4,8 @@
       <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 px-4 space-y-4 md:space-y-0 pt-5">
         <h1 class="text-4xl font-bold">{{ t('dash.title') }} <span class="text-gray-500 text-sm">by 兜豆子</span></h1>
         <div class="flex flex-col md:flex-row md:items-center w-full md:w-auto gap-3">
-          <!-- 6 buttons in 2 rows on desktop (3+3), 2 columns on mobile -->
-          <div class="flex gap-2">
+          <!-- The buttons wrap where there is no room for them all: two rows on a desktop, one per row on a phone -->
+          <div class="flex flex-wrap gap-2">
           <button @click="showAddModal = true"
                   class="action-button font-bold border border-green-200 bg-green-50 text-green-900 px-4 py-2 rounded-xl shadow-sm hover:bg-green-100 hover:border-green-400 transition-all duration-300 transform hover:-translate-y-1 active:translate-y-0 text-center">
             {{ t('dash.addAccount') }}
@@ -52,6 +52,10 @@
                        class="action-button font-bold border border-indigo-200 bg-indigo-50 text-indigo-900 px-4 py-2 rounded-xl shadow-sm hover:bg-indigo-100 hover:border-indigo-400 transition-all duration-300 transform hover:-translate-y-1 active:translate-y-0 text-center">
             {{ t('dash.statistics') }}
           </router-link>
+          <router-link to="/clients"
+                       class="action-button font-bold border border-teal-200 bg-teal-50 text-teal-900 px-4 py-2 rounded-xl shadow-sm hover:bg-teal-100 hover:border-teal-400 transition-all duration-300 transform hover:-translate-y-1 active:translate-y-0 text-center">
+            {{ t('dash.clients') }}
+          </router-link>
           <router-link to="/settings"
                        class="action-button font-bold border border-blue-200 bg-blue-50 text-blue-900 px-4 py-2 rounded-xl shadow-sm hover:bg-blue-100 hover:border-blue-400 transition-all duration-300 transform hover:-translate-y-1 active:translate-y-0 text-center">
             {{ t('dash.settings') }}
@@ -66,7 +70,8 @@
       </div>
 
       <!-- 分页控制区 -->
-      <div class="flex justify-between items-center px-4 mb-4">
+      <!-- On a phone the two groups do not fit on one line: the row wraps, and the pager takes a line of its own -->
+      <div class="flex flex-wrap justify-between items-center gap-y-2 px-4 mb-4">
         <div class="flex items-center space-x-2">
           <span class="text-gray-700">{{ t('dash.perPage') }}</span>
           <select v-model="pageSize" @change="changePageSize" class="rounded-lg border-gray-300 bg-white/50 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 transition-all duration-300">
@@ -77,7 +82,9 @@
             <option :value="200">200</option>
           </select>
         </div>
-        <div class="flex space-x-2 items-center">
+        <!-- The pager wraps inside too (a long language on a phone): each control takes a line of its own
+             instead of breaking its text. gap-x, not space-x: a wrapped control starts at the same left edge -->
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-2">
           <span class="text-gray-700">{{ t('dash.totalItems', { n: totalItems }) }}</span>
           <button
             @click="changePage(currentPage - 1)"
@@ -104,8 +111,11 @@
       </div>
 
       <!-- 多选操作区 -->
-      <div class="flex justify-between items-center px-4 mb-4">
-        <div class="flex items-center space-x-3">
+      <!-- The same on a phone: the delete-all button takes a line of its own instead of going past the right edge -->
+      <div class="flex flex-wrap justify-between items-center gap-y-2 px-4 mb-4">
+        <!-- The same inside this group: the select-all label and the delete button take a line each.
+             gap-x, not space-x: a wrapped control starts at the same left edge -->
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <label class="inline-flex items-center cursor-pointer group">
             <div class="relative">
               <input type="checkbox"
@@ -152,8 +162,7 @@
                :key="token.email"
                class="token-card group relative overflow-hidden rounded-2xl transition-all duration-300 hover:shadow-2xl pt-4"
                :class="[
-                 { 'ring-2 ring-indigo-500 ring-opacity-75': isSelected(token.email) },
-                 { 'opacity-60 grayscale': isOnCooldown(token.email) }
+                 { 'ring-2 ring-indigo-500 ring-opacity-75': isSelected(token.email) }
                ]">
             <div class="absolute top-3 left-3 z-10">
               <label class="custom-checkbox cursor-pointer">
@@ -185,6 +194,14 @@
                     <span class="font-medium whitespace-nowrap text-left">{{ token.email }}</span>
                   </div>
                   <button @click="copyToClipboard(token.email)" class="absolute right-2 opacity-0 hover:opacity-100 transition-opacity bg-blue-200 hover:bg-blue-300 rounded px-2 py-1 text-base">📋</button>
+                </div>
+                <!-- Qwen2API-b0d: the quota marks in force, the model of each in a red tag; z-10 keeps the row above the dimming -->
+                <div v-if="getQuotaMarks(token.email).length"
+                     class="relative z-10 flex flex-wrap gap-1">
+                  <span v-for="mark in getQuotaMarks(token.email)"
+                        :key="mark.model"
+                        class="inline-flex items-center rounded-md bg-red-500 px-1.5 py-0.5 text-xs font-mono font-medium text-white"
+                        :title="getQuotaMarkTooltip(mark)">{{ getQuotaMarkLabel(mark) }}</span>
                 </div>
                 <div class="relative flex items-center bg-blue-50/80 rounded-lg px-2 py-1">
                   <div class="overflow-x-auto scrollbar-hide flex-1 flex items-center space-x-2">
@@ -311,6 +328,10 @@
                 </div>
               </div>
             </div>
+            <!-- Qwen2API-b0d: the dimming of a cooldown card was on the root and greyed the status corner with
+                 it; it is a layer over the background and the body now, and what must stay in colour sits above (z-10) -->
+            <div v-if="isOnCooldown(token.email)"
+                 class="pointer-events-none absolute inset-0 bg-white/40 backdrop-grayscale"></div>
           </div>
         </div>
       </div>
@@ -739,6 +760,23 @@ const getCooldownReasonText = (email) => {
   const key = COOLDOWN_REASONS[reason]
   return key ? t(key) : reason
 }
+
+// Since Qwen2API-b0d (2026-12-02): the quota marks of an account in force — status.quotaCooldowns, which
+// /api/accountStats has carried since Qwen2API-0mj: [{ model, cooldownEndsAt }], '*' the whole account —
+// are named in red tags under the email. A mark whose time is up has ended, as the server reads it
+// (account-rotator.js#quotaCooldownsOf): its tag goes with the tick, not with the next poll.
+const QUOTA_ALL_MODELS = '*'
+const getQuotaMarks = (email) => {
+  const marks = accountStats.value[email]?.status?.quotaCooldowns
+  if (!Array.isArray(marks)) return []
+  return marks.filter(mark => typeof mark?.model === 'string' && mark.model !== '' &&
+    typeof mark.cooldownEndsAt === 'number' && mark.cooldownEndsAt > nowTick.value)
+}
+const getQuotaMarkLabel = (mark) => (mark.model === QUOTA_ALL_MODELS ? t('dash.acct.status.quotaAllModels') : mark.model)
+const getQuotaMarkTooltip = (mark) => t('dash.acct.status.quotaMark', {
+  model: getQuotaMarkLabel(mark),
+  until: formatCountdown(mark.cooldownEndsAt - nowTick.value)
+})
 
 // CLI row hint — independent of the health badge above.
 const getCliTooltip = (email) => {

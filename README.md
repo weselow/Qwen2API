@@ -62,6 +62,9 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
       "password": "...",
       "token": "...",
       "expires": 1234567890,
+      "quotaCooldowns": [
+        { "model": "qwen3.8-max", "cooldownEndsAt": 1767229200000 }
+      ],
       "proxy": "http://10.0.0.1:8080"
     }
   ]
@@ -69,6 +72,8 @@ ACCOUNTS=user1@mail.com:pass1|http://10.0.0.1:8080,user2@mail.com:pass2|socks5:/
 ```
 
 `proxy` 字段为 `null` 或缺失时，账号回退到全局 `PROXY_URL`（若配置）。
+
+`quotaCooldowns`（可选，由服务自动维护，无需手动编辑）是「账号 + 模型」的额度耗尽标记：`model` 为上游模型名（`*` 表示整个账号），`cooldownEndsAt` 为解禁时刻（毫秒时间戳）。标记变化时写入；服务启动时恢复其中未到期的标记，已过期的条目被跳过。
 
 > ⚠️ **注意：** 接口返回的代理 URL 不做脱敏处理。本项目假设运行在受信任的本地或私有网络环境中，由单一管理员使用。
 
@@ -425,7 +430,7 @@ Qwen2API/
 └── public/                          # 前端项目目录
     ├── dist/                        # 编译后的前端文件
     │   ├── assets/                  # 静态资源
-    │   ├── favicon.png
+    │   ├── favicon.svg
     │   └── index.html
     ├── src/                         # 前端源代码
     │   ├── App.vue                  # 主应用组件
@@ -433,20 +438,35 @@ Qwen2API/
     │   ├── style.css                # 全局样式
     │   ├── assets/                  # 静态资源
     │   │   └── background.mp4
+    │   ├── components/              # 组件目录
+    │   │   ├── LangSwitcher.vue     # 语言切换组件
+    │   │   ├── StatsAccountCard.vue # 统计页账户卡片
+    │   │   ├── StatsBarChart.vue    # 统计页柱状图
+    │   │   ├── StatsTotals.vue      # 统计页汇总面板
+    │   │   └── SvgSparkline.vue     # SVG 迷你趋势图
+    │   ├── locales/                 # 界面语言文件
+    │   │   ├── en.json              # 英语
+    │   │   ├── ru.json              # 俄语
+    │   │   └── zh.json              # 中文
     │   ├── routes/                  # 路由配置
     │   │   └── index.js
+    │   ├── utils/                   # 工具函数目录
+    │   │   └── format.js            # 紧凑数字格式化（415575 → 415k）
     │   └── views/                   # 页面组件
     │       ├── auth.vue             # 认证页面
     │       ├── dashboard.vue        # 仪表板页面
-    │       └── settings.vue         # 设置页面
+    │       ├── settings.vue         # 设置页面
+    │       ├── statistics.vue       # 统计页面
+    │       ├── clients.vue          # 按密钥查看客户端（每个 API 密钥的客户端地址）
+    │       └── chat.vue             # ChatCompletion API 测试页面
     ├── package.json                 # 前端依赖配置
-    ├── package-lock.json
+    ├── bun.lock                     # Bun依赖锁文件
     ├── index.html                   # 前端入口HTML
     ├── postcss.config.js            # PostCSS配置
     ├── tailwind.config.js           # TailwindCSS配置
     ├── vite.config.js               # Vite构建配置
     └── public/                      # 公共静态资源
-        └── favicon.png
+        └── favicon.svg
 ```
 
 ## 📖 API 文档

@@ -203,6 +203,8 @@ const anthropicBody = (extra = {}) => ({ model: MODEL, max_tokens: 32, messages:
   { type: 'text', text: 'What is on it?' }
 ] }], ...extra })
 const TOOLS = [{ type: 'function', function: { name: 'get_time', description: 'What time is it?', parameters: { type: 'object', properties: {} } } }]
+// The same tool as /v1/messages names it.
+const ANTHROPIC_TOOLS = [{ name: 'get_time', description: 'What time is it?', input_schema: { type: 'object', properties: {} } }]
 
 const modelsMarked = email => [...(accountManager.accountRotator.quotaCooldownUntil.get(email)?.keys() || [])]
 const linksOf = body => (JSON.stringify(body).match(/https:\/\/files\.example\.invalid\/\d+\.png/g) || []).sort()
@@ -715,6 +717,10 @@ describe('/v1/chat/completions: what the client gets when the switch is not the 
     assert.deepEqual(modelsMarked(FIRST.email), [MODEL])
     assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: no_account)').length === 1, lines().join('\n'))
     assert.equal(named(lines, BEGUN).length, 0, 'no re-ask began: nothing was uploaded')
+    // The 429 of the unswitched notice is the controller's on this road — said with the road's word
+    // (Qwen2API-v0t): without a stream, though the catch is the stream handler's twin.
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 0, 'a road without a stream is not said with a stream\'s word')
   })
 
   it('the upload again fails: the notice is the client\'s as it was — 429 with its hour, no second request', async () => {
@@ -732,6 +738,25 @@ describe('/v1/chat/completions: what the client gets when the switch is not the 
     assert.deepEqual(modelsMarked(SECOND.email), [], 'nothing is charged to the account the upload failed on')
     assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
     assert.equal(named(lines, BEGUN).length, 0)
+    // The road's word here too (Qwen2API-v0t): the upload's failure does not make the road a stream's.
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, lines().join('\n'))
+  })
+
+  it('the upload again fails, with a stream: the same 429, said as the stream road says its failures', async () => {
+    noticeThenAnswer(answer('pong'))
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    const { req, res } = await throughMiddleware(withPicture({ stream: true }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.code, 'insufficient_quota')
+    assert.equal(sent.length, 1)
+    assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
+    // The stream road's own word, as it always was (Qwen2API-v0t): the two roads are told apart.
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 0)
   })
 
   it('the upload again throws: the same — said as the switch\'s own, and not as a failure of the application', async () => {
@@ -747,8 +772,9 @@ describe('/v1/chat/completions: what the client gets when the switch is not the 
     assert.equal(sent.length, 1)
     assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
     assert.equal(named(lines, '附件重新上传出错').length, 0, 'the upload\'s failure is not the application\'s')
-    // From here the 429 is the controller's on this road: the handler let the notice out to the retry for the switch.
-    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 1, lines().join('\n'))
+    // From here the 429 is the controller's on this road: the handler let the notice out to the retry
+    // for the switch. Said with the road's word (Qwen2API-v0t): without a stream, as the handler's is.
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, lines().join('\n'))
   })
 
   it('the request is bound by hand, with no bytes kept: not asked again — 429, the pair marked, as under Qwen2API-0mj', async () => {
@@ -957,6 +983,45 @@ describe('a stream that already said something to its client: no switch — what
     assert.equal(sent.length, 1)
     assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
     assert.equal(named(lines, 'daily_limit_reupload').length, 0, lines().join('\n'))
+  })
+
+  it('/v1/chat/completions with tools, the upload on the next account failing: the turn handler\'s own line, not the controller\'s (Qwen2API-v0t)', async () => {
+    // The notice as the turn's whole answer; the upload again fails, so there is nowhere for the
+    // runtime to take the turn. The error frame is the client's, said by the agent road's handler.
+    noticeThenAnswer(turn)
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    const { req, res } = await throughMiddleware(withPicture({ stream: true, tools: TOOLS }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.match(res.output, /"code":"insufficient_quota"/)
+    assert.doesNotMatch(res.output, /pong/)
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email, SECOND.email])
+    assert.ok(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length === 1, lines().join('\n'))
+    assert.equal(named(lines, 'error AGENT OpenAI Agent 回合处理失败').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 0, 'the agent road is not said with the plain catch\'s word')
+  })
+
+  it('/v1/chat/completions with tools, reasoning out before the notice: no switch is asked at all, and the turn handler\'s line is the failure\'s (Qwen2API-v0t)', async () => {
+    // What went out is not taken back: the runtime does not ask the upload, and answers the
+    // notice with the error frame itself — its own line, never the controller's.
+    reasoningThenNotice()
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    const { req, res } = await throughMiddleware(withPicture({ stream: true, tools: TOOLS, enable_thinking: true }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.match(res.output, /Let me look at it\./)
+    assert.match(res.output, /"code":"insufficient_quota"/)
+    assert.equal(res.statusCode, 200, 'the stream was begun with the reasoning')
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email], 'nothing uploaded again: the reasoning was already out')
+    assert.equal(named(lines, 'daily_limit_reupload').length, 0, lines().join('\n'))
+    assert.equal(named(lines, 'error AGENT OpenAI Agent 回合处理失败').length, 1, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 0, 'the agent road is not said with the plain catch\'s word')
   })
 
   it('/v1/messages with a stream: a thinking block was shown — the error event ends the stream, nothing is uploaded again', async () => {
@@ -1218,5 +1283,147 @@ describe('/v1/messages: the notice on the account of the upload', () => {
     assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
     assert.equal(named(lines, 'daily_limit_reupload').length, 0, 'nothing is asked of the switch: as before, to the line')
     assert.equal(named(lines, 'error ANTHROPIC Anthropic Messages 处理错误').length, 1, 'the controller\'s own answer, as before')
+  })
+
+  // Since Qwen2API-0rc (2026-12-02): the twin of the /v1/chat/completions case above, on this road. An answer of reasoning
+  // alone on the second account: the turn gate asks for the round again — on the account the request is on now, as the pin
+  // says it must, and with its pictures. Before, the round named no account: the rotator took another, with the links of the
+  // upload again in its body — the same gap as before the switch, on the new account.
+  for (const stream of [false, true]) {
+    it(`${stream ? 'with a stream' : 'without a stream'}: after the switch the request is the second account's — its handler's own correcting round names it, with the links of the upload again`, async () => {
+      const reasoning = [frame({ choices: [{ delta: { phase: 'think', content: 'Let me look at it.', status: null }, finish_reason: null }] }), stopFrame(), done]
+      const toolCall = () => answer('[TOOL CALL]{"name":"get_time","arguments":{}}[END TOOL CALL]')
+      responder = async ask => ({
+        status: true, currentAccount: ask.options.currentAccount,
+        response: streamOf(ask.number === 1 ? notice() : ask.number === 2 ? reasoning : toolCall())
+      })
+      const res = bunResponse()
+      await handleAnthropicMessages(liveRequest({ body: anthropicBody({ stream, tools: ANTHROPIC_TOOLS }) }), res)
+
+      assert.deepEqual(sent.map(ask => ask.options.currentAccount?.email), [FIRST.email, SECOND.email, SECOND.email])
+      assert.equal(sent[2].options.currentAccount, SECOND, 'the correcting round names the account of the upload again')
+      assert.deepEqual(linksOf(sent[2].body), ['https://files.example.invalid/2.png'])
+      assert.match(JSON.stringify(sent[2].body), /no visible final answer/, 'the correcting round, with its hint')
+      if (stream) {
+        const events = anthropicEvents(res.output)
+        assert.ok(events.some(item => item.event === 'content_block_start' && item.data.content_block?.type === 'tool_use'), res.output)
+        assert.equal(events.filter(item => item.event === 'error').length, 0, res.output)
+        assert.equal(events.filter(item => item.event === 'message_stop').length, 1, res.output)
+      } else {
+        assert.equal(res.statusCode, 200, res.output)
+        assert.equal(res.body.stop_reason, 'tool_use', res.output)
+        // The round's reasoning is delivered with its call, as the road always does.
+        assert.deepEqual(res.body.content.map(block => block.type), ['thinking', 'tool_use'], res.output)
+        assert.equal(res.body.content[1].name, 'get_time', res.output)
+      }
+    })
+  }
+})
+
+// ===================================================================================
+// Since Qwen2API-cqe (2026-12-02): the quota said by an error frame — qwen's `quota_limit` under a 200 — is the notice's
+// wall by another word, and on the account of the upload it takes the notice's way: the same pictures uploaded again on
+// the next account for the model, once, and the request made there. On the plain road without a stream alone, where the
+// frame is switched at all (tests/quota-frame-retry.test.js). The upload's lines are the upload switch's, as they are for
+// the notice; which wall the switch was made for, the recognition's line says.
+describe('/v1/chat/completions: the quota said by an error frame on the account of the upload (Qwen2API-cqe)', () => {
+  // The frame as the application read it live on 02.12.2026: an error event with the quota's code and no text.
+  const quota = () => [frame({ error: { code: 'quota_limit' } })]
+  const RECOGNIZED = 'warn UPSTREAM Qwen 以错误帧报告额度耗尽 (quota_frame)：账户 '
+
+  it('without a stream: the picture is uploaded again, the request is made there, and the answer is the client\'s', async () => {
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 200, res.output)
+    assert.equal(res.body.choices[0].message.content, 'pong')
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email, SECOND.email], 'once on each account')
+    assert.equal(uploads[1].content, uploads[0].content, 'the same bytes')
+    assert.equal(sent.length, 2)
+    assert.equal(sent[0].options.currentAccount, FIRST)
+    assert.equal(sent[1].options.currentAccount, SECOND, 'the request is that account\'s now')
+    assert.deepEqual(linksOf(sent[1].body), ['https://files.example.invalid/2.png'], 'the body carries the links of the upload again')
+    assert.deepEqual(modelsMarked(FIRST.email), [MODEL], 'the pair that gave the frame is marked')
+    assert.deepEqual(modelsMarked(SECOND.email), [], 'and the account that answered is not')
+    assert.equal(req.upload_account, SECOND)
+    assert.equal(req.uploads, null, 'the old uploads are let go with the request')
+    assert.equal(named(lines, RECOGNIZED + FIRST.email).length, 1, 'the recognition of the frame, once: ' + lines().join('\n'))
+    assert.equal(named(lines, '(daily_limit_notice)：账户').length, 0, 'no notice was in it')
+    assert.equal(named(lines, REUPLOADED).length, 1, lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 1, lines().join('\n'))
+    assert.equal(named(lines, DELIVERED).length, 1, lines().join('\n'))
+    assert.equal(named(lines, '(原因: quota_frame)').length, 0, 'the upload switch is named as the upload switch is, not as the frame\'s plain switch')
+    assert.equal(lines().filter(line => line.startsWith('error ')).length, 0, lines().join('\n'))
+  })
+
+  it('the second account gives the frame too: one re-ask, then the 429 of the frame — no third request', async () => {
+    noticeThenAnswer(quota, quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.type, 'insufficient_quota')
+    assert.equal(res.body.error.message, 'Qwen 上游返回业务错误', 'the frame\'s own message, as the handler always wrote it')
+    assert.equal(sent.length, 2, 'the upload switch is the request\'s ONE re-ask')
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email, SECOND.email])
+    assert.deepEqual([modelsMarked(FIRST.email), modelsMarked(SECOND.email)], [[MODEL], [MODEL]], 'both pairs are out of the model')
+    assert.equal(named(lines, RECOGNIZED).length, 2, 'each frame is recognized once: ' + lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 1, lines().join('\n'))
+    assert.equal(named(lines, DELIVERED).length, 0, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1, 'the 429 of the second frame: the controller\'s own, said with the road\'s word')
+  })
+
+  it('no account left for the model: nothing is uploaded again, and the 429 carries the wait of the soonest mark', async () => {
+    // The other two accounts were put out of the model by other requests: the second ten minutes ago.
+    accountManager.accountRotator.recordQuotaExhausted(SECOND.email, 600, MODEL)
+    accountManager.accountRotator.recordQuotaExhausted(THIRD.email, 1200, MODEL)
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.type, 'insufficient_quota')
+    const retryAfter = Number(res.headers['Retry-After'])
+    assert.ok(retryAfter > 0 && retryAfter <= 600, `the soonest of the marks, not an hour made up: ${retryAfter}`)
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email], 'nothing uploaded again')
+    assert.equal(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: no_account)').length, 1, lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 0, lines().join('\n'))
+    assert.equal(named(lines, RECOGNIZED).length, 1, lines().join('\n'))
+  })
+
+  it('the upload again fails: the frame is the client\'s as it was — 429 with the frame\'s own message, no second request', async () => {
+    uploadHook = upload => upload.account === SECOND
+      ? { status: 500, file_url: null }
+      : { status: 200, file_url: 'https://files.example.invalid/1.png', file_id: 'file-1' }
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture())
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(res.body.error.type, 'insufficient_quota')
+    assert.equal(res.body.error.message, 'Qwen 上游返回业务错误')
+    assert.equal(res.headers['Retry-After'], undefined, 'the frame said no wait, and none is invented')
+    assert.equal(sent.length, 1)
+    assert.deepEqual(modelsMarked(SECOND.email), [], 'nothing is charged to the account the upload failed on')
+    assert.equal(named(lines, 'warn UPLOAD 附件重新上传未进行 (daily_limit_reupload, 原因: upload_failed)').length, 1, lines().join('\n'))
+    assert.equal(named(lines, BEGUN).length, 0)
+    assert.equal(named(lines, 'error CHAT 非流式聊天处理错误').length, 1)
+  })
+
+  it('with a stream: the frame is the client\'s 429 as it always was — nothing is uploaded again; the stream road does not switch the frame', async () => {
+    noticeThenAnswer(answer('pong'), quota)
+    const { req, res } = await throughMiddleware(withPicture({ stream: true }))
+    const lines = await withLogs(async () => { await handleChatCompletion(req, res) })
+
+    assert.equal(res.statusCode, 429, res.output)
+    assert.equal(JSON.parse(res.output).error.type, 'insufficient_quota')
+    assert.equal(sent.length, 1)
+    assert.deepEqual(uploads.map(call => call.account.email), [FIRST.email])
+    assert.equal(named(lines, RECOGNIZED).length, 0, 'the stream\'s catch knows no recognition of the frame, as before')
+    assert.equal(named(lines, 'daily_limit_reupload').length, 0, lines().join('\n'))
+    assert.equal(named(lines, 'error CHAT 聊天处理错误').length, 1, 'said with the stream\'s word')
+    assert.deepEqual(modelsMarked(FIRST.email), [MODEL])
   })
 })
