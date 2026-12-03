@@ -10,7 +10,7 @@ const { createServer, shutdownHandler } = require('../signin-worker/server')
 const { createResidents } = require('../signin-worker/lib/resident-pages')
 const {
     pageCall, normalizeEgress, isChallengePage, isHtmlAnswer, readFrontEndVersion, PAGE_HEADERS, ABORT_REASON,
-    STREAM_CHANNEL, STREAM_ABORTS, pageTokenState, pageRefreshToken, answerNote, refusalMessage, shownMessage, masked, quoted
+    STREAM_CHANNEL, STREAM_ABORTS, pageTokenState, pageRefreshToken, answerNote, refusalMessage, shownMessage, shownText, masked, quoted
 } = require('../signin-worker/lib/egress-fetch')
 const { pageGlobals } = require('./helpers/fake-xml-http-request')
 
@@ -1720,9 +1720,10 @@ test('Qwen2API-xun: a refresh qwen.ai refuses costs the call its time and nothin
   assert.equal(signer.calls.filter(entry => entry.op === 'renew').length, 1)
   const said = lines.filter(line => / token-refresh /.test(line))
   assert.equal(said.length, 1, lines.join('\n'))
-  assert.match(said[0], /token-refresh failed \(refused, status 401, code unauthorized, \d+ ms(?:, after a wait of \d+ ms)?\)(?: — proxy .*)?$/)
-  // What qwen.ai put in its refusal beyond the code is not for the worker's log.
-  assert.equal(lines.join('\n').includes('private-upstream-refusal-fixture'), false)
+  // Since Qwen2API-xt4 what qwen.ai put in its refusal beyond the code is on the line too, at its end — shown as a
+  // refusal's message is (the test of Qwen2API-xt4 below reads the masks).
+  assert.match(said[0], /token-refresh failed \(refused, status 401, code unauthorized, \d+ ms(?:, after a wait of \d+ ms)?\)(?: — proxy .*)? \(message: private-upstream-refusal-fixture\)$/)
+  assert.equal(lines.join('\n').split('private-upstream-refusal-fixture').length, 2, 'said once, on the refresh\'s line')
 
   // Not tried again at once, whatever calls arrive...
   assert.equal(await callOnce(post, email), 200)
@@ -2803,6 +2804,109 @@ test('Qwen2API-xun: the code of a refused refresh is cut to one line of at most 
   assert.match(said[0], / token-refresh failed \(refused, status 401, code unauthorized 2026-11-26T00:00:00\.000Z token-refresh ok \(forged\) z{16}, \d+ ms(?:, after a wait of \d+ ms)?\)(?: — proxy .*)?$/)
 })
 
+// Since Qwen2API-xt4 (2026-12-03): the line of a refresh that failed says, at its end, what the page
+// said of it — the owner's decision on the tail of Qwen2API-wuw: the field the page hands back was
+// printed by nobody. Shown as the message of a refused answer is (egress-fetch.js#shownText, as
+// Qwen2API-27f shows it after the code of a refusal), and for that the page hands the message back
+// through the window the masks look through, not cut to the ceiling of the line.
+
+// A page whose token is nearly spent, behind a qwen.ai that refuses the refresh: each answer of a table
+// is asked for by a call of its own — a refusal stands for no while (tokenRetryMs 0).
+async function refusedRefresh(t, email) {
+  const signer = fakeBrowser()
+  const { post, dataDir } = await start(t, { signer, tokenRetryMs: 0 })
+  withProfile(dataDir, email)
+  signer.script.storage = keptToken({ leftMs: 60000 })
+  // One refresh, one line; the call goes out all the same.
+  const ask = async body => {
+    qwenAi(signer.script, () => jsonResponse(body))
+    const { status, lines } = await logged(async lines => ({ status: await callOnce(post, email), lines }))
+    assert.equal(status, 200, lines.join('\n'))
+    const said = lines.filter(line => / token-refresh /.test(line))
+    assert.equal(said.length, 1, `${JSON.stringify(body)}: one line of the refresh\n${lines.join('\n')}`)
+    return said[0]
+  }
+  return { ask }
+}
+
+test('Qwen2API-xt4: a refresh qwen.ai refuses says what it said of it at the end of the line — shown as the message of a refused answer is: one line of at most 200 characters, with no address, no number of an account’s and no credential in it; a refusal without a message reads as it did', async t => {
+  const { ask } = await refusedRefresh(t, 'said@example.invalid')
+  // The message where the page reads it (egress-fetch.js#pageRefreshToken): `details` of the answer's data, or `message` of the
+  // answer. What must not be on the line stands in the third place.
+  for (const [body, said, notForTheLine] of [
+    // The text under details — where a refusal of qwen.ai's carries what it said.
+    [{ success: false, code: 'Bad_Request', data: { details: 'Missing origin' } }, ' (message: Missing origin)', []],
+    [{ success: false, code: 'unauthorized', message: 'Login expired for owner@example.invalid (203.0.113.7); sign in again' },
+      ' (message: Login expired for <address> (<ip>); sign in again)', ['owner@', '203.0.113.7']],
+    // An address with a local part of one sign is an address still.
+    [{ success: false, code: 'unauthorized', message: 'write to a@b.co from 10.0.0.1' }, ' (message: write to <address> from <ip>)', ['a@b', '10.0.0.1']],
+    // What is named like a credential is not quoted as itself; a link goes whole, whatever its path carries; a number as
+    // long as a phone number's is not the line's, and a date stays.
+    [{ success: false, code: 'unauthorized', message: 'use token=abc123 then Bearer xyz.def' }, ' (message: use token=<credential> then <credential>)', ['abc123', 'xyz.def']],
+    [{ success: false, code: 'unauthorized', message: 'Verify at https://chat.qwen.ai/verify?ticket=abc123 before 2026-12-01; call +7 900 123 45 67' },
+      ' (message: Verify at <url> before 2026-12-01; call <number>)', ['ticket', 'abc123', '900 123']],
+    // The page's own words of a token that is already spent.
+    [{ success: true, data: { access_token: 'late', expires_at: 1 } }, ' (message: the token is already spent)', []],
+    // One line whatever it had in it — a line break, a line separator, and a forged line of the worker's own log —, and
+    // 200 characters at most.
+    [{ success: false, code: 'unauthorized', data: { details: 'one\r\n2026-11-26T00:00:00.000Z token-refresh ok (forged)\u2028three' } },
+      ' (message: one 2026-11-26T00:00:00.000Z token-refresh ok (forged) three)', []],
+    [{ success: false, code: 'unauthorized', message: 'z'.repeat(1000) }, ` (message: ${'z'.repeat(200)})`, []],
+    [{ success: false, code: 'unauthorized', message: '  padded  ' }, ' (message: padded)', []],
+    // A refusal without a message, or with one that is nothing but spaces: the line as it was.
+    [{ success: false, code: 'Bad_Request' }, '', []],
+    [{ success: false, code: 'unauthorized', data: { details: '   ' } }, '', []]
+  ]) {
+    const line = await ask(body)
+    assert.ok(line.endsWith(`— proxy ?${said}`), `${JSON.stringify(body)}:\n${line}`)
+    for (const secret of notForTheLine) assert.equal(line.includes(secret), false, `${JSON.stringify(body)}: ${secret} is not for the line:\n${line}`)
+  }
+})
+
+test('Qwen2API-xt4: the page hands the message back through the window the worker’s masks look through, not cut to the ceiling of the line — a credential or an address standing over the sign 200 is masked whole, where a cut to 200 showed its start', async t => {
+  const { ask } = await refusedRefresh(t, 'straddling@example.invalid')
+  // An access token in the shape qwen.ai issues one.
+  const token = `${b64url({ alg: 'HS256', type: 'JWT' })}.${b64url({ sub: 'user-1234567890', uid: 'u-987654321' })}.${'S'.repeat(43)}`
+  // A message in which a thing stands over the sign 200 — the ceiling of the line (QUOTED_MESSAGE_CHARS): `head` of it
+  // before that sign, `tail` after. Masked whole it reads as `shownAs`; what it was must not be on the line.
+  for (const [what, before, head, tail, shownAs, notForTheLine] of [
+    ['a JWT, cut inside its payload', 'Invalid token ', token.slice(0, 50), token.slice(50), '<credential>', ['eyJ', 'Invalid token eyJ']],
+    ['an e-mail address, cut before the first dot of its domain', 'Login expired for ', 'alexander.smith@chat', '.qwen.ai; sign in again',
+      '<address>; sign in again', ['smith@', 'alexander']],
+    ['an address of the network, cut after its third group', 'from ', '203.0.113', '.7; sign in again', '<ip>; sign in again', ['203.0']]
+  ]) {
+    const line = await ask({ success: false, code: 'unauthorized', data: { details: 'x'.repeat(200 - before.length - head.length) + before + head + tail } })
+    // The masks saw the message whole, and the line quotes what they left, to its ceiling.
+    const shown = Array.from('x'.repeat(200 - before.length - head.length) + before + shownAs).slice(0, 200).join('')
+    assert.ok(line.endsWith(`(message: ${shown})`), `${what}:\n${line}`)
+    for (const secret of notForTheLine) assert.equal(line.includes(secret), false, `${what}: ${secret} is not for the line:\n${line}`)
+  }
+})
+
+test('Qwen2API-xt4: the browser’s word of a page error is said the same way, at the end of the line', async t => {
+  const signer = fakeBrowser()
+  const { post, dataDir } = await start(t, { signer })
+  const email = 'sealed@example.invalid'
+  withProfile(dataDir, email)
+  // The front end's writer cannot write what qwen.ai answered: the page's storage takes no change any more.
+  const sealed = Object.freeze(keptToken({ leftMs: 60000 }))
+  signer.script.storage = sealed
+  qwenAi(signer.script)
+  // What the browser says of such a write: read off this engine, on the page's own storage, in the strict mode of its stand-in.
+  const word = (() => {
+    'use strict'
+    try { sealed.qwen_access_token_state = 'x' } catch (error) { return error.message }
+  })()
+  assert.ok(word, 'a write to a sealed storage throws')
+  const { status, lines } = await logged(async lines => ({ status: await callOnce(post, email), lines }))
+  assert.equal(status, 200)
+  const said = lines.filter(line => / token-refresh /.test(line))
+  assert.equal(said.length, 1, lines.join('\n'))
+  assert.ok(said[0].endsWith(`— proxy ? (message: ${word})`), said[0])
+  // The page's token is as it was.
+  assert.equal(signer.script.storage.token, 'page-access-token')
+})
+
 // Another account's page takes the turn, so this account's page — opened for a call — stands in
 // line; a renewal of the account arrives behind it, on the account's lock.
 async function renewalBehindOpening(t, body) {
@@ -2914,9 +3018,11 @@ const LONE_HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC0
 const overTheUnit = (head, sign, tail = ' tail') => head + sign + tail
 
 // The cuts by code points: the file, and the call as it stands in it. A quote is `cut(` at the start of what is
-// quoted and `, 0, <its ceiling>)` where it ends, with the masks and the trim between — as they were.
+// quoted and `, 0, <its ceiling>)` where it ends, with the masks and the trim between — as they were; and since
+// Qwen2API-xt4 the message the page hands back of a refused refresh is cut to the window the masks look through
+// (64 Ki signs, the number of MASKED_BODY_CHARS in egress-fetch.js) and not to the ceiling of the line.
 const CODE_POINT_CUTS = [
-  [WORKER, 'cut(String(said || payload.message), 0, 200)'],
+  [WORKER, 'cut(String(said || payload.message), 0, 64 * 1024)'],
   [WORKER, "const quoted = (value, max) => cut(String(value ?? '')"], [WORKER, '.trim(), 0, max)'],
   [WORKER, "const masked = text => cut(String(text ?? ''), 0, MASKED_BODY_CHARS)"],
   [APP, 'const said = cut(message.split(/\\r?\\n/, 1)[0]'], [APP, '.trim(), 0, WORKER_SAID_CHARS)']
@@ -3024,7 +3130,11 @@ test('Qwen2API-wuw: the cut is the code points of the text — what Array.from(t
   assert.ok(compared > 60000, `${compared} texts and pairs compared`)
 })
 
-test('Qwen2API-wuw: what the page says of a refused token refresh — the first 200 signs of what qwen.ai said — keeps a sign over the code unit 200 whole, where the cut by code units kept half of it; a text of the BMP comes out as it did', async () => {
+test('Qwen2API-wuw, Qwen2API-xt4: what the page says of a refused token refresh — the window of the worker’s masks, 64 Ki signs of what qwen.ai said — keeps a sign over the code unit of the window whole, where the cut by code units kept half of it; a text of the BMP comes out as it did', async () => {
+  // MASKED_BODY_CHARS (egress-fetch.js): the window the masks look through. Since Qwen2API-xt4 the page hands that
+  // much back — by its number in the function, which reads nothing of the module —, and no more: cut to the ceiling of
+  // the line, as it was under Qwen2API-wuw (200), a credential or an address standing over the cut was not known for one.
+  const CAP = 64 * 1024
   // Run by source, in a bare sandbox (inPageAsk above): had pageRefreshToken read the cut of the module, the
   // sandbox would throw. The message where the page reads it: `details` of the answer's data, or `message` of
   // the answer.
@@ -3036,17 +3146,48 @@ test('Qwen2API-wuw: what the page says of a refused token refresh — the first 
     return result.message
   }
   for (const [what, sign] of SIGNS) {
-    const text = overTheUnit('x'.repeat(199), sign)
-    assert.ok(LONE_HALF.test(text.slice(0, 200)), `${what}: the sign stands over the code unit of the cut`)
-    assert.equal(await said({ success: false, code: 'Bad_Request', data: { details: text } }), 'x'.repeat(199) + sign, `${what}, by details`)
-    assert.equal(await said({ success: false, message: text }), 'x'.repeat(199) + sign, `${what}, by message`)
-    // All signs: two hundred of them, not a hundred.
-    assert.equal(await said({ success: false, message: sign.repeat(250) }), sign.repeat(200), `${what}, a message of signs only`)
+    const text = overTheUnit('x'.repeat(CAP - 1), sign)
+    assert.ok(LONE_HALF.test(text.slice(0, CAP)), `${what}: the sign stands over the code unit of the cut`)
+    assert.equal(await said({ success: false, code: 'Bad_Request', data: { details: text } }), 'x'.repeat(CAP - 1) + sign, `${what}, by details`)
+    assert.equal(await said({ success: false, message: text }), 'x'.repeat(CAP - 1) + sign, `${what}, by message`)
+    // All signs: 64 Ki of them, not 32 Ki.
+    assert.equal(await said({ success: false, message: sign.repeat(CAP + 250) }), sign.repeat(CAP), `${what}, a message of signs only`)
   }
-  // The control: a text of the BMP is cut as the code units cut it — two hundred signs, and no other number.
-  for (const [text, expected] of [['x'.repeat(250), 'x'.repeat(200)], ['中文测试'.repeat(100), '中文测试'.repeat(50)], ['short', 'short'], ['  padded  ', '  padded  ']]) {
-    assert.equal(await said({ success: false, data: { details: text } }), expected, JSON.stringify(text))
+  // The control: a text of the BMP is cut as the code units cut it — 64 Ki signs, and no other number.
+  for (const [text, expected] of [['x'.repeat(CAP + 250), 'x'.repeat(CAP)], ['中文测试'.repeat(CAP / 4 + 100), '中文测试'.repeat(CAP / 4)], ['short', 'short'], ['  padded  ', '  padded  ']]) {
+    assert.equal(await said({ success: false, data: { details: text } }), expected, `${Array.from(text).length} signs of the BMP`)
   }
+  // The window is the masks': what the page hands back is all they look through — nothing of it is cut again before them,
+  // and no less of the message is seen than the masks can show.
+  const window = Array.from(masked('q'.repeat(2 * CAP))).length
+  const handed = await said({ success: false, message: 'q'.repeat(2 * CAP) })
+  assert.equal(Array.from(handed).length, window, 'the page hands back as many signs as the masks look through')
+  assert.equal(masked(handed), handed, 'and the masks see all of it')
+})
+
+test('Qwen2API-xt4: the message on the line of a refused refresh — the first 200 signs of what the masks left — keeps a sign over the code unit of its ceiling whole, on the line itself; a text of the BMP comes out as it did', async t => {
+  // shownText, as freshen shows the page's message by it, at the ceiling of the line: QUOTED_MESSAGE_CHARS, 200.
+  const CEILING = 200
+  for (const [what, sign] of SIGNS) {
+    const text = overTheUnit('m'.repeat(CEILING - 1), sign)
+    assert.ok(LONE_HALF.test(text.slice(0, CEILING)), `${what}: the sign stands over the code unit of the cut`)
+    assert.equal(shownText(text), 'm'.repeat(CEILING - 1) + sign, `${what}`)
+    assert.equal(LONE_HALF.test(shownText(text)), false, `${what}: no half of a sign`)
+    assert.equal(shownText(sign.repeat(CEILING + 50)), sign.repeat(CEILING), `${what}: a text of signs only`)
+  }
+  // The control: a text of the BMP is quoted as the code units quote it — 200 signs, and no other number.
+  assert.equal(shownText('中文测试'.repeat(100)), '中文测试'.repeat(50))
+  assert.equal(shownText('m'.repeat(CEILING + 1)), 'm'.repeat(CEILING))
+  // Through the line the worker writes (resident-pages.js#freshen), the page handing the message back from the window.
+  const { ask } = await refusedRefresh(t, 'edge@example.invalid')
+  for (const [what, sign] of SIGNS) {
+    const line = await ask({ success: false, code: 'unauthorized', data: { details: overTheUnit('m'.repeat(CEILING - 1), sign) } })
+    assert.ok(line.endsWith(`(message: ${'m'.repeat(CEILING - 1)}${sign})`), `${what}:\n${line}`)
+    assert.equal(LONE_HALF.test(line), false, `${what}: no half of a sign`)
+    assert.equal(line.includes('\uFFFD'), false, `${what}: no replacement sign`)
+    assert.ok((await ask({ success: false, code: 'unauthorized', data: { details: sign.repeat(CEILING + 50) } })).endsWith(`(message: ${sign.repeat(CEILING)})`), `${what}: a message of signs only`)
+  }
+  assert.ok((await ask({ success: false, code: 'unauthorized', data: { details: '中文测试'.repeat(100) } })).endsWith(`(message: ${'中文测试'.repeat(50)})`), 'a text of the BMP')
 })
 
 test('Qwen2API-wuw: quoted — the value on one line of the log of the worker — keeps a sign over the code unit of its ceiling whole, at every ceiling it is given, on the line itself too; a text of the BMP comes out as it did', () => {

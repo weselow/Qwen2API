@@ -578,7 +578,10 @@ test('the shapes it reads are the shapes the code prints', () => {
         // password sign-in.
         [worker, "const tail = res.statusCode >= 400 ? ` — ${[failure?.code, failure?.said].filter(Boolean).join(', ')}` : ''"],
         [residents, "log('token-refresh', `ok (${took} ms, ${Math.round(answer.msLeft / 60000)} min left${wait})${proxyNote(entry)}`)"],
-        [residents, "log('token-refresh', `failed (${why}, ${took} ms${wait}) — ${roadSaid(entry, net)}`)"],
+        // Since Qwen2API-xt4 the failure's line ends with what the page said of it, in a bracket of its own (the bracket is taken off the road before it is read).
+        [residents, "log('token-refresh', `failed (${why}, ${took} ms${wait}) — ${roadSaid(entry, net)}${message ? ` (message: ${message})` : ''}`)"],
+        [read('signin-worker/lib/egress-fetch.js'), 'const shownText = text => quoted(masked(text)'],
+        [residents, 'const message = shownText(answer?.message)'],
         [worker, "log('signin-step', `${step} (${ms} ms)${road}`)"],
         [worker, "(road ? ` — ${road}` : '')"],
         [read('signin-worker/lib/worker-errors.js'), "const proxySaid = label => label === 'direct' ? 'direct' : label ? `proxy ${label}` : 'proxy ?'"],
@@ -1514,6 +1517,46 @@ test('a refresh of a page’s token that failed is said, by why', () => {
     // A line of a shape it does not know is said as such.
     for (const line of ['token-refresh something else', 'resident-wait for a while', 'page-load waited (a while)']) {
         assert.equal(watch.summarize([`${at(5)} ${line}`]).counts.get('unparsed.worker'), 1, line)
+    }
+})
+
+test('a refresh of a page’s token that failed says what the page said of it, at the end of the line (Qwen2API-xt4): counted by why as before, and the message is no part of the road', () => {
+    // The line since Qwen2API-xt4: `… — proxy A (message: …)`, with what qwen.ai said of a refusal or the browser's word of
+    // a page error, as the worker shows it — masked. The why is read as it was, and the message goes into no name of a counter.
+    const road = report => Object.fromEntries([...report.counts].filter(([name]) => name.startsWith('transport.')))
+    const unparsed = report => [...report.counts].filter(([name]) => name.startsWith('unparsed.')).reduce((sum, [, hits]) => sum + hits, 0)
+    for (const [line, name] of [
+        ['token-refresh failed (refused, status 200, code Bad_Request, 900 ms) — proxy A (message: Invalid request header)', 'tokenRefresh.failed.refused'],
+        ['token-refresh failed (refused, status 401, code unauthorized, 12 ms, after a wait of 2130 ms) — proxy B (message: Login expired for <address> (<ip>); sign in again)', 'tokenRefresh.failed.refused'],
+        ['token-refresh failed (page_error, 9 ms) — direct (message: Failed to execute \'open\' on \'XMLHttpRequest\': Invalid URL)', 'tokenRefresh.failed.page_error'],
+        // A line from before the image: as it was.
+        ['token-refresh failed (refused, status 401, code unauthorized, 12 ms) — proxy B', 'tokenRefresh.failed.refused']
+    ]) {
+        const report = watch.summarize([`${at(5)} ${line}`, ...generation(5)])
+        assert.equal(report.counts.get(name), 1, line)
+        assert.equal(unparsed(report), 0, line)
+        assert.deepEqual(road(report), {}, line)
+        assert.deepEqual(watch.complaints(report), ["a page's token was not renewed 1 time(s)"], line)
+    }
+    // A browser's word, a proxy's letter, inside the message: a refusal is no failure on the road for quoting them.
+    const quoted = watch.summarize([
+        `${at(5)} token-refresh failed (refused, status 401, code unauthorized, 12 ms) — proxy K (message: refused for net::ERR_TUNNEL_CONNECTION_FAILED at proxy J, 203.0.113.7)`,
+        ...generation(5)
+    ])
+    assert.equal(quoted.counts.get('tokenRefresh.failed.refused'), 1)
+    assert.deepEqual(road(quoted), {})
+    assert.equal(unparsed(quoted), 0)
+    // A line the page reported as a network error is on the road as it was, the message there or not, whatever it quotes —
+    // even a bracket and a word of the road's own inside the message: the proxy by its letter, the browser's word of the
+    // road alone, and where the line said it. The bracket is the first of the line: the road never carries one.
+    for (const message of ['', ' (message: qwen.ai said nothing)', ' (message: see net::ERR_TIMED_OUT (message: again) — proxy Z, 203.0.113.7)']) {
+        const report = watch.summarize([
+            `${at(5)} token-refresh failed (network_error, 8183 ms) — proxy C, net::ERR_CONNECTION_RESET auth.qwen.ai/api/v2/auths/refresh${message}`
+        ])
+        assert.equal(unparsed(report), 0, message)
+        assert.deepEqual(road(report), {
+            'transport.proxy.C': 1, 'transport.net.ERR_CONNECTION_RESET': 1, 'transport.line.tokenRefresh': 1
+        }, message)
     }
 })
 

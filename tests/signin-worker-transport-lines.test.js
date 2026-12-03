@@ -456,6 +456,15 @@ test('Qwen2API-byl: the token refresh is said with the proxy’s letter — fail
     const refused = await egress('refused@example.invalid', { proxy: 'http://other.invalid:8080', proxyLabel: 'E' })
     assert.equal(refused.status, 200)
     assert.deepEqual(said(refused.lines).filter(line => /token-refresh/.test(line)), ['token-refresh failed (refused, status 401, code unauthorized, N ms) — proxy E'])
+    // Since Qwen2API-xt4: a refusal that says why ends with that, in a bracket of its own after the road — masked, as an
+    // answer's refusal is (signin-worker-egress.test.js reads the masks); the road is read as it was.
+    answer(() => Promise.resolve(new Response(JSON.stringify({
+        success: false, code: 'unauthorized', message: 'Login expired for owner@example.invalid (203.0.113.7); sign in again'
+    }), { status: 401 })))
+    const saidWhy = await egress('refused-why@example.invalid', { proxy: 'http://other.invalid:8080', proxyLabel: 'E' })
+    assert.equal(saidWhy.status, 200)
+    assert.deepEqual(said(saidWhy.lines).filter(line => /token-refresh/.test(line)),
+        ['token-refresh failed (refused, status 401, code unauthorized, N ms) — proxy E (message: Login expired for <address> (<ip>); sign in again)'])
 
     // A third, whose token is renewed: said with the letter too, for the next comparison is of proxies.
     answer(() => Promise.resolve(new Response(JSON.stringify({
