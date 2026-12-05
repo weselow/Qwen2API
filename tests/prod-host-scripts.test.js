@@ -239,6 +239,17 @@ test('the JavaScript inside every script of tools/prod-host parses', t => {
 // The script as it is, with docker replaced by a record of what it is asked and a fixed answer; the stack's
 // containers are named as the prod ones are. What is read is the logs and the worker's health — and nothing else.
 
+// Since Qwen2API-k21 (2026-12-03): the doc and picmsg bodies take the model from MODEL, qwen3.7-plus as
+// they always did — the daily-limit notice is the word of qwen3.8-max, and the k21 probe needs it (a model
+// line in each of the two bodies, one line each, and the exec line carrying MODEL to the body builder).
+test('v2-media.sh doc and picmsg take the model from MODEL, qwen3.7-plus as the default', t => {
+    const script = read('tools/prod-host/v2-media.sh')
+    const line = 'model: process.env.MODEL || ' + '"qwen3.7-plus"' + ', stream: false,'
+    assert.equal(script.split(line).length - 1, 2, 'one model line with the override in each of the two bodies')
+    assert.match(script, /-e MODEL="\$\{MODEL:-\}"/, 'the exec line carries MODEL to the body builder')
+    assert.match(script, /MODEL=<model> in the environment, qwen3\.7-plus as it always was \(Qwen2API-k21\)/, 'the comment over the model lines')
+})
+
 test('v2-read.sh reads and sends nothing: count and window ask docker for its list, the logs of the two containers and the worker’s health — and for no request of any kind', { skip: bashHere ? false : 'no bash here to run it' }, t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen2api-read-'))
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
