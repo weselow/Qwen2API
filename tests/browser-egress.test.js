@@ -2082,6 +2082,106 @@ test('an HTML answer that is no challenge goes on as it is: nothing is reloaded'
     assert.deepEqual(worker.routes(), ['/egress'])
 })
 
+// What qwen.ai answered every completions call of a page whose session no longer carries one
+// (prod, 2026-12-06 to 08, 13 accounts of 16): status 200, JSON, 129 bytes — while chats/new on the same page passed.
+// A reload of the page made the next call pass (Qwen2API-91b).
+const STALE_PAGE = '{"success":false,"request_id":"1be31e1a-06b1-47a0-9658-57ed811a3446","data":{"code":"Bad_Request","details":"Internal error..."}}'
+const jsonAnswer = body => {
+    const stream = relay()
+    stream.head(200, { 'content-type': 'application/json' })
+    stream.chunk(body)
+    stream.end()
+    return stream
+}
+
+test('Qwen2API-91b: a JSON "Internal error..." is a page with no live session: the live reload and exactly one retry, and no password', { timeout: 10000 }, async () => {
+    config.completionsTransport = 'browser'
+    const account = givenAccount()
+    scripted(jsonAnswer(STALE_PAGE), answering())
+
+    const response = await browserEgress.postCompletions({
+        account, url: `${COMPLETIONS}chat-1`, body: '{"stream":true}', timeoutMs: 600000
+    })
+    assert.deepEqual(worker.routes(), ['/egress', '/renew', '/egress'])
+    assert.equal(worker.count('/session'), 0)
+    // The client gets the retried answer: its first frame, and nothing of the refusal.
+    const answer = response.data[Symbol.asyncIterator]()
+    assert.equal((await answer.next()).value.toString('utf8'), frame({ content: 'по' }))
+    response.data.destroy()
+})
+
+test('Qwen2API-91b: "Internal error..." again after the reload goes on as it is — no second reload, and no password', { timeout: 10000 }, async () => {
+    config.completionsTransport = 'browser'
+    const account = givenAccount()
+    worker.script.egress = body => (body.stream === true ? jsonAnswer(STALE_PAGE).open : egress(chat('chat-1')))
+
+    const response = await browserEgress.postCompletions({
+        account, url: `${COMPLETIONS}chat-1`, body: '{"stream":true}', timeoutMs: 600000
+    })
+    assert.equal(response.status, 200)
+    assert.equal(await text(response.data), STALE_PAGE)
+    assert.deepEqual(worker.routes(), ['/egress', '/renew', '/egress'])
+    await until(() => sessionPersistence.renewals.size === 0)
+    assert.equal(worker.count('/session'), 0)
+})
+
+test('Qwen2API-91b: a stale page earns no password — not even on an account that waits for its next sign-in', { timeout: 10000 }, async () => {
+    config.completionsTransport = 'browser'
+    const account = givenAccount()
+    accountManager.accountTokens = [account]
+    const signedIn = harvested('signed-in')
+    worker.script.egress = () => unauthorized()
+    await assert.rejects(generateChatID(account.token, MODEL, account), { code: 'upstream_session_unauthorized' })
+    await until(() => current()?.token === signedIn.token)
+    assert.deepEqual(worker.routes(), ['/egress', '/renew', '/egress', '/session'])
+
+    // The account now waits for its next sign-in; a stale page is a reload and one retry all the same.
+    worker.script.egress = body => (body.stream === true ? jsonAnswer(STALE_PAGE).open : egress(chat('chat-1')))
+    const response = await browserEgress.postCompletions({
+        account, url: `${COMPLETIONS}chat-1`, body: '{"stream":true}', timeoutMs: 600000
+    })
+    assert.equal(await text(response.data), STALE_PAGE)
+    assert.deepEqual(worker.routes().slice(4), ['/egress', '/renew', '/egress'])
+    await until(() => sessionPersistence.renewals.size === 0)
+    assert.equal(worker.count('/session'), 1, 'a password was spent on a stale page')
+})
+
+test('Qwen2API-91b: a stale page whose reload fails earns no password: the answer goes on as it is', { timeout: 10000 }, async () => {
+    config.completionsTransport = 'browser'
+    const account = givenAccount()
+    worker.script.egress = body => (body.stream === true ? jsonAnswer(STALE_PAGE).open : egress(chat('chat-1')))
+    // The page cannot be reloaded: the profile is gone. For a refused SESSION that would be the password's moment.
+    worker.script.renew = () => refused(404, 'no_profile')
+
+    const response = await browserEgress.postCompletions({
+        account, url: `${COMPLETIONS}chat-1`, body: '{"stream":true}', timeoutMs: 600000
+    })
+    assert.equal(await text(response.data), STALE_PAGE)
+    assert.deepEqual(worker.routes(), ['/egress', '/renew'])
+    await until(() => sessionPersistence.renewals.size === 0)
+    assert.equal(worker.count('/session'), 0, 'a password was spent on a stale page')
+})
+
+test('Qwen2API-91b: any other JSON answer goes on as it is: nothing is reloaded', { timeout: 10000 }, async () => {
+    config.completionsTransport = 'browser'
+    const account = givenAccount()
+    const others = [
+        '{"success":false,"data":{"code":"Bad_Request","details":"The chat is in progress!"}}',
+        '{"success":false,"data":{"code":"Not_Found","details":"Model not found"}}',
+        '{"success":false,"data":{"code":"Internal error..."}}',
+        'not json'
+    ]
+    for (const body of others) {
+        worker.calls.length = 0
+        scripted(jsonAnswer(body))
+        const response = await browserEgress.postCompletions({
+            account, url: `${COMPLETIONS}chat-1`, body: '{"stream":true}', timeoutMs: 600000
+        })
+        assert.equal(await text(response.data), body)
+        assert.deepEqual(worker.routes(), ['/egress'], body)
+    }
+})
+
 test('a 429 from qwen.ai is the quota, with its Retry-After, as it is on the direct transports', { timeout: 10000 }, async () => {
     config.completionsTransport = 'browser'
     const account = givenAccount()
