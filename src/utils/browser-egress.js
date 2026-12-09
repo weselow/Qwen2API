@@ -291,6 +291,24 @@ const isUnauthorized = payload => Boolean(payload) && typeof payload === 'object
 // status 200 (2026-11-24, through the page): the worker relays it whole.
 const isHtmlAnswer = headers => /text\/html/i.test(String(headers?.['content-type'] || ''))
 
+// A JSON answer to completions is never a generation: it is read whole, as a page is.
+const isJsonAnswer = headers => /application\/json/i.test(String(headers?.['content-type'] || ''))
+
+// What qwen.ai answers every completions call of a page whose session no longer
+// carries one (Qwen2API-91b; prod, 2026-12-06 to 08, 13 accounts of 16): status
+// 200, JSON, Bad_Request "Internal error..." — while chats/new on the same page
+// passed. A reload of the page mended it; nothing else on the app's side did.
+const isStalePage = bytes => {
+    let payload
+    try {
+        payload = JSON.parse(Buffer.concat(bytes).toString('utf8'))
+    } catch {
+        return false
+    }
+    return payload?.success === false && payload.data?.code === 'Bad_Request' &&
+        String(payload.data.details || '').startsWith('Internal error')
+}
+
 // The first complete SSE frame of what was relayed so far, and its payload
 // when it is JSON.
 const firstSseFrame = buffered => {
@@ -563,9 +581,10 @@ async function streamCompletions(context) {
         // An HTML answer is read whole — a challenge page is told by its
         // markers, and it is a page, not a frame of an answer.
         const html = isHtmlAnswer(relay.head.headers)
+        const json = isJsonAnswer(relay.head.headers)
         // Nothing has reached the client yet, so a refusal is still one this
         // request can answer — by the caller's retry in postCompletions.
-        const first = await relay.firstFrame({ whole: html })
+        const first = await relay.firstFrame({ whole: html || json })
         if (!html && isUnauthorized(first.frame?.payload)) throw httpError(401, relay.head, first.frame.text)
         // (The session is not marked accepted here: chats/new did that for this
         // very request a moment ago, and it is the call that proves a session.)
@@ -574,7 +593,9 @@ async function streamCompletions(context) {
             // A WAF challenge page, status 200 and all (2026-11-24): the worker
             // hands it on as qwen.ai's answer; whether it is one is said here,
             // by the markers the direct path is screened by.
-            challenge: html && isWafChallengeBody(Buffer.concat(first.bytes).toString('utf8'))
+            challenge: html && isWafChallengeBody(Buffer.concat(first.bytes).toString('utf8')),
+            // A page with no live session (Qwen2API-91b): mended by the same reload and retry as a challenge.
+            stale: json && isStalePage(first.bytes)
         }
     } catch (error) {
         relay.stop()
@@ -629,11 +650,11 @@ async function postCompletions(context) {
     }
     for (let attempt = 1; ; attempt++) {
         try {
-            const { response, challenge } = await streamCompletions(call)
-            if (!challenge || attempt > 1) return response
-            // Challenged again after the reload: the answer goes on as it is,
+            const { response, challenge, stale } = await streamCompletions(call)
+            if (!(challenge || stale) || attempt > 1) return response
+            // Challenged (or stale) again after the reload: the answer goes on as it is,
             // and the caller screens it as it screens a direct one's.
-            const live = await recovered(WAF_CHALLENGE)
+            const live = await recovered(challenge ? WAF_CHALLENGE : sessionPersistence.PAGE_STALE)
             if (!live) return response
             // The challenged answer is nobody's now: its relay is closed.
             response.data.destroy()

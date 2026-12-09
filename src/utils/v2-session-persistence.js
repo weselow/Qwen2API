@@ -61,6 +61,11 @@ const { JwtDecode } = require('./tools')
 const persistence = new DataPersistence()
 
 const WAF_CHALLENGE = 'upstream_waf_challenge'
+// A page whose session no longer carries completions (Qwen2API-91b): a reload mends it, and it earns no password —
+// chats/new on the same page has just accepted the session.
+const PAGE_STALE = 'upstream_page_stale'
+// What is never answered with a password sign-in, whatever state the account is in.
+const earnsNoPassword = reason => reason === WAF_CHALLENGE || reason === PAGE_STALE
 
 // email -> in-flight renewal promise; parallel refusals on one account must
 // not stampede the signin worker with N concurrent page reloads.
@@ -256,7 +261,7 @@ async function renew(email, account, reason, refused) {
         // An account waiting for its next sign-in gets it — unless what was
         // refused is a WAF challenge: that is not a verdict on the session,
         // and never earns a password (whatever state the account is in).
-        if (cooling === null && reason !== WAF_CHALLENGE && reloginNeeded.has(email) && reloginAllowed(email)) {
+        if (cooling === null && !earnsNoPassword(reason) && reloginNeeded.has(email) && reloginAllowed(email)) {
             harvested = await relogin(email, account)
             relogged = Boolean(harvested)
         } else {
@@ -267,7 +272,7 @@ async function renew(email, account, reason, refused) {
                 // token-manager.refreshBrowserSession). Not after a WAF challenge:
                 // a page that produced no token is then the challenge itself. Not on
                 // a probe of a marked account either: by no password (Qwen2API-27f).
-                if (!error.sessionLost || reason === WAF_CHALLENGE || cooling === 'open') throw error
+                if (!error.sessionLost || earnsNoPassword(reason) || cooling === 'open') throw error
                 harvested = await relogin(email, account)
                 relogged = Boolean(harvested)
             }
@@ -500,6 +505,7 @@ function resetRecoveryForTests() {
 }
 
 module.exports = {
+    PAGE_STALE,
     restoreSessions,
     publishSession,
     invalidateSession,
